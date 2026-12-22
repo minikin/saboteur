@@ -260,8 +260,12 @@ mod tests {
     #[test]
     fn a_detached_child_that_keeps_the_streams_cannot_hang_the_run() {
         let started = Instant::now();
-        let out = sh("setsid sleep 20 & echo done", Duration::from_secs(10));
+        // macOS has no `setsid` command, and Perl is on both systems.
+        let script =
+            "perl -MPOSIX -e '$| = 1; setsid() > 0 or die; print q(detached); sleep 20' & sleep 1";
+        let mut out = sh(script, Duration::from_secs(10));
         assert!(out.succeeded());
+        assert_eq!(out.stdout().unwrap(), b"detached");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
