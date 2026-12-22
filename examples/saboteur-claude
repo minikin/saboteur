@@ -6,6 +6,7 @@ request=$(cat)
 schema=$(printf '%s' "$request" | jq -c .response_schema)
 answer=$(printf '%s' "$request" | jq -r .prompt |
   claude -p --model "${SABOTEUR_MODEL:-sonnet}" --safe-mode --tools "" --no-session-persistence \
-    --output-format json --json-schema "$schema")
+    --output-format json --json-schema "$schema") ||
+  { printf '%s\n' "$answer" >&2; exit 1; }
 printf '%s' "$answer" | jq -ce 'if .is_error then empty else .structured_output // empty end' ||
   { printf '%s\n' "$answer" >&2; exit 1; }

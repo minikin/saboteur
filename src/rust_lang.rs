@@ -286,6 +286,12 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_after_a_test_item_does_not_keep_it() {
+        let source = "#[cfg(test)]\nfn t() {} // helper\nfn a() {}\n";
+        assert_eq!(test_lines(source).unwrap(), Lines::from([1, 2]));
+    }
+
+    #[test]
     fn code_on_the_same_line_as_a_test_item_is_kept() {
         assert!(
             test_lines("#[cfg(test)] mod t; fn prod() {}\n")
@@ -340,5 +346,15 @@ mod tests {
         assert_eq!(facts("x/src/lib.rs"), ("pkg".into(), "--lib", None));
         assert_eq!(facts("x/src/bin/tool.rs"), ("pkg".into(), "--bins", None));
         assert!(cargo_facts(dir.path(), "y/src/a.rs").is_err());
+
+        // A library can live outside src/lib.rs.
+        std::fs::remove_file(dir.path().join("x/src/lib.rs")).unwrap();
+        assert_eq!(facts("x/src/a.rs").1, "--bins");
+        std::fs::write(
+            dir.path().join("x/Cargo.toml"),
+            "[package]\nname = \"pkg\"\n[lib]\npath = \"src/a.rs\"\n",
+        )
+        .unwrap();
+        assert_eq!(facts("x/src/a.rs").1, "--lib");
     }
 }

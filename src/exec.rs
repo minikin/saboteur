@@ -279,4 +279,24 @@ mod tests {
         assert!(out.timed_out);
         assert!(started.elapsed() < Duration::from_secs(6));
     }
+
+    #[test]
+    fn a_command_that_exits_cleanly_at_its_deadline_has_not_succeeded() {
+        let out = sh(
+            "trap 'exit 0' TERM; sleep 30 & wait",
+            Duration::from_millis(300),
+        );
+        assert_eq!((out.code, out.timed_out), (Some(0), true));
+        assert!(!out.succeeded());
+    }
+
+    #[test]
+    fn helpers_left_behind_end_with_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("alive");
+        let script = format!("(sleep 1; echo > '{}') &", marker.display());
+        assert!(sh(&script, Duration::from_secs(10)).succeeded());
+        sleep(Duration::from_millis(1500));
+        assert!(!marker.exists());
+    }
 }

@@ -285,3 +285,25 @@ pub struct Workspace {
     pub state: PathBuf,
     _lock: File,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_and_submodules_are_not_files() {
+        let is_file = |old: &str, new: &str| {
+            Change {
+                path: String::new(),
+                old_mode: old.to_owned(),
+                new_mode: new.to_owned(),
+                old_blob: String::new(),
+                new_blob: String::new(),
+            }
+            .is_file()
+        };
+        assert!(is_file("100644", "100755") && is_file("000000", "100644"));
+        assert!(!is_file("100644", "120000") && !is_file("120000", "100644"));
+        assert!(!is_file("000000", "120000") && !is_file("000000", "160000"));
+    }
+}

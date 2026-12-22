@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Compare saboteur and cargo-mutants on one change of a Rust repository, and add a row to a results table.
+#
+#   scripts/compare REPO BASE..HEAD
+#   scripts/compare REPO PULL_REQUEST_NUMBER    (needs `gh`, signed in)
+#
+# Both tools start with an empty build folder, run `cargo nextest run -p <package>`, and test one mutant at a time.
+# REPO is only read. Needs saboteur, saboteur-claude, cargo-mutants, cargo-nextest and jq on PATH.
+#
+#   WORKSPACE=backend   the folder of the Cargo workspace, when it is not the repository root
+#   WHOLE_FILES=1       also let cargo-mutants test the whole changed files. This can take hours
+#   RESULTS=folder      where the table and the reports go, by default ./compare-results
+set -euo pipefail
+
+[ $# -eq 2 ] || { sed -n '2,/^set/{/^set/d;s/^# \{0,1\}//;p;}' "$0" >&2; exit 2; }
+repo=$(cd "$1" && git rev-parse --show-toplevel)
+name=$(basename "$repo")
+results=${RESULTS:-compare-results}
+mkdir -p "$results"
+results=$(cd "$results" && pwd)
+root=${WORKSPACE:-}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+git clone --quiet --shared --no-checkout "$repo" "$work/repo"
+cd "$work/repo"
+if [[ $2 =~ ^[0-9]+$ ]]; then
+  read -r base head < <(cd "$repo" && gh pr view "$2" --json baseRefOid,headRefOid -q '.baseRefOid + " " + .headRefOid')
+  git fetch --quiet "$(git -C "$repo" remote get-url origin)" "$base" "$head"
+  change="#$2"
+else
+  base=$(git -C "$repo" rev-parse --verify "${2%%..*}^{commit}")
+  head=$(git -C "$repo" rev-parse --verify "${2##*..}^{commit}")
+  change="${base:0:9}..${head:0:9}"
+fi
+base=$(git merge-base "$base" "$head")
+git checkout --quiet --detach "$head"
+
+# Production Rust files are tested. Every other changed file is ignored by both tools.
+prefix=${root:+$root/}
+is_production() { [[ $1 == "$prefix"* && $1 == *.rs && ! /$1 =~ /(tests|benches|examples)/|/tests\.rs$|/build\.rs$ ]]; }
+files=() ignored=()
+while IFS= read -r -d '' file; do
+  if is_production "$file"; then files+=("${file#"$prefix"}"); else ignored+=("$file"); fi
+done < <(git diff --name-only --no-renames --diff-filter=d -z "$base" "$head")
+while IFS= read -r -d '' file; do ignored+=("$file"); done \
+  < <(git diff --name-only --no-renames --diff-filter=D -z "$base" "$head")
+[ ${#files[@]} -gt 0 ] || { echo "no production Rust file changed in $change" >&2; exit 2; }
+
+out="$results/$name-${change//[^0-9a-zA-Z]/-}"
+rm -rf "$out"
+mkdir -p "$out"
+git diff --relative="$root" "$base" "$head" -- "${files[@]/#/$prefix}" > "$out/change.diff"
+# A path can hold characters that a glob would read as a pattern.
+globs() { jq -cn '$ARGS.positional | map(gsub("(?<c>[*?{}\\[\\]\\\\])"; "\\\(.c)"))' --args "$@"; }
+cat > "$out/saboteur.toml" <<TOML
+schema = 1
+ignore = $(globs ${ignored[@]+"${ignored[@]}"})
+[limits]
+total_secs = 7200
+[generator]
+command = ["/usr/bin/env", "saboteur-claude"]
+pass_env = ["HOME", "PATH", "SABOTEUR_MODEL"]
+[[target]]
+name = "rust"
+root = "$root"
+language = "rust"
+include = ["**/*.rs"]
+test = [["cargo", "nextest", "run", "-p", "{package}"]]
+evidence = { format = "exit-code", killed = [100], no_tests = [4] }
+TOML
+
+echo "saboteur on $name $change" >&2
+started=$SECONDS
+saboteur check --repo . --base "$base" --head "$head" --config "$out/saboteur.toml" --cache-dir "$work/cache" \
+  --plan "$out/plan.json" --out "$out/saboteur.json" >&2 || [ -f "$out/saboteur.json" ]
+saboteur_secs=$((SECONDS - started))
+rm -rf "$work/cache"
+
+# Exit codes: 0 all caught, 2 missed, 3 timeouts. Anything else is not a result.
+mutants() {
+  local folder=$1 code=0 started=$SECONDS
+  shift
+  echo "cargo-mutants, $folder" >&2
+  mkdir -p "$out/$folder"
+  cargo mutants --dir "./$root" --output "$out/$folder" --test-tool nextest --jobs 1 --no-shuffle --colors never "$@" \
+    > "$out/$folder/log" 2>&1 || code=$?
+  local found="$out/$folder/mutants.out/outcomes.json"
+  if [[ $code =~ ^[023]$ && -f $found ]]; then
+    jq -r --arg s $((SECONDS - started)) \
+      '"\(.total_mutants) | \(.caught) | \(.missed) | \(.unviable + .timeout) | \($s)"' "$found"
+  elif [ "$code" = 0 ]; then
+    echo "0 | 0 | 0 | 0 | $((SECONDS - started))"
+  else
+    echo "failed ($code), see log | | | | $((SECONDS - started))"
+  fi
+}
+diff_row=$(mutants in-diff --in-diff "$out/change.diff")
+whole_row=
+if [ -n "${WHOLE_FILES:-}" ]; then
+  whole_args=()
+  for file in "${files[@]}"; do whole_args+=(--file "$file"); done
+  whole_row=$(mutants whole-files "${whole_args[@]}")
+fi
+
+table="$results/results.md"
+[ -f "$table" ] || cat > "$table" <<'MD'
+Secs is wall time with a cold build. For saboteur it includes the LLM, which is also shown alone. Other means mutants that did not compile, timed out or were rejected.
+
+| Repository | Change | Lines | Tool | Verdict | Mutants | Killed | Survived | Other | Secs | LLM secs |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+MD
+{
+  jq -r --arg n "$name" --arg c "$change" --arg s "$saboteur_secs" '.counts as $k | (.mutants | length) as $all |
+    "| \($n) | \($c) | \(.changed_lines) | saboteur | \(.verdict) | \($all) | \($k.killed) | \($k.survived + $k.no_tests) | \($all - $k.killed - $k.survived - $k.no_tests) | \($s) | \(.timing_ms.generator / 1000 | round) |"' \
+    "$out/saboteur.json"
+  echo "| $name | $change | | cargo-mutants, changed lines | | $diff_row | |"
+  [ -z "$whole_row" ] || echo "| $name | $change | | cargo-mutants, whole files | | $whole_row | |"
+} >> "$table"
+
+{
+  echo "Survivors to judge by hand: is it a real gap, or does the mutant change nothing?"
+  echo
+  jq -r '.mutants[] | select(.status == "survived" or .status == "no_tests") | "saboteur \(.file):\(.line): \(.rationale)"' "$out/saboteur.json"
+  for folder in in-diff whole-files; do
+    [ ! -f "$out/$folder/mutants.out/missed.txt" ] || sed "s/^/cargo-mutants ($folder) /" "$out/$folder/mutants.out/missed.txt"
+  done
+} > "$out/survivors.txt"
+grep -F "| $name | $change |" "$table"
+echo "Survivors: $out/survivors.txt" >&2

@@ -312,6 +312,18 @@ mod tests {
         assert_eq!(apply(&edit("a\n", ""), "a\nb\n"), Ok(("b\n".into(), 1)));
     }
 
+    #[test]
+    fn pieces_are_filled_up_to_the_limit_and_context_is_twenty_lines() {
+        let text = |count: usize| -> String { (1..=count).map(|l| format!("line{l}\n")).collect() };
+        // A changed line of 6 bytes costs 14, so two fit in 30.
+        let all = segments("f", &text(6), &(1..=6).collect(), &Lines::new(), 30).unwrap();
+        assert_eq!(all.len(), 3);
+
+        let one = segments("f", &text(60), &Lines::from([30]), &Lines::new(), 9999).unwrap();
+        let has = |line: &str| one[0].text.lines().any(|l| l == line);
+        assert!(!has("line9") && has("line10") && has("line50") && !has("line51"));
+    }
+
     proptest! {
         #[test]
         fn every_touched_line_is_offered_and_hidden_lines_never_are(

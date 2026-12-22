@@ -5,6 +5,24 @@ Saboteur decides if other people's changes may land, so a wrong `PASS` is the wo
 - **Bug fix.** Write the failing test first, then the smallest change that makes it pass.
 - **New feature.** Open an issue first and describe the problem. A new language or test runner should need only config. Code for one language is the exception.
 
-Run `just dev` before you push. It needs `just`, `cargo-llvm-cov` and `cargo-crap`, and it checks the format, Clippy, the tests and the CRAP score (15 at most).
+Run `just dev` before you push. It needs `just`, `cargo-nextest`, `cargo-llvm-cov` and `cargo-crap`, and it checks the format, Clippy, the tests and the CRAP score. No function may score above 15. Split it or test it, there is no list of exceptions.
+
+## Saboteur tests itself
+
+Every pull request that changes `src/` must pass saboteur:
+
+1. Commit your change and run `just mutants`. It needs `claude`, `jq` and [`saboteur-claude`](examples/saboteur-claude) on your `PATH`.
+2. If a mutant survives, add a test, commit, and run it again.
+3. Commit `mutants.json`.
+
+CI replays `mutants.json` without an LLM and without a secret. If the code changed after step 1, the mutants no longer fit and the check fails. CI builds saboteur from the base commit, so a change cannot approve itself.
+
+No access to an LLM? Open the pull request anyway, and a maintainer runs these steps. CI proves that the mutants were killed, not that they were good ones, so a maintainer also reads `mutants.json` from a new contributor.
+
+## Compare with cargo-mutants
+
+`scripts/compare REPO BASE..HEAD` runs saboteur and cargo-mutants on one change of a Rust repository and adds a row to `compare-results/results.md`. A pull request number works in place of the range.
+
+## Tests
 
 `tests/check.rs` runs the binary on a small shell project with a scripted generator. Add a test there for every new verdict or failure. Rules on lines, plans and verdicts also have `proptest` properties next to the code. No test needs a real LLM.

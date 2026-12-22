@@ -8,3 +8,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 First version: `saboteur baseline` and `saboteur check`, with example configs for Rust, TypeScript, Python and Go.
+Saboteur and cargo-crap are required checks on its own pull requests.

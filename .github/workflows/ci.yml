@@ -18,8 +18,34 @@ jobs:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-llvm-cov,cargo-crap
-      - run: just dev
+          tool: just,cargo-nextest
+      - run: just lint test
+
+  crap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest,cargo-llvm-cov,cargo-crap
+      - run: just crap
+
+  # Replays the mutants committed in mutants.json. No LLM and no secret is involved.
+  # When the code changed after `just mutants`, the plan does not fit and the job fails.
+  mutants:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest
+      - run: just mutants ${{ github.event.pull_request.base.sha }}
+      - if: failure()
+        run: cat target/saboteur/report.json
 
   msrv:
     runs-on: ubuntu-latest

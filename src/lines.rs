@@ -77,6 +77,10 @@ mod tests {
             touched("a\n\nguard\n\nb\n", "a\n\n\nb\n"),
             Lines::from([1, 4])
         );
+        assert_eq!(
+            touched("a\nb\nguard\nc\n", "a\nb\nc\n"),
+            Lines::from([2, 3])
+        );
     }
 
     #[test]

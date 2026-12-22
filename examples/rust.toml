@@ -1,5 +1,5 @@
 schema = 1
-ignore = ["**/tests/**", "**/Cargo.toml", "Cargo.lock", "saboteur.toml", "**/*.md"]
+ignore = ["**/tests/**", "**/tests.rs", "**/Cargo.toml", "Cargo.lock", "saboteur.toml", "**/*.md"]
 
 [generator]
 command = ["/usr/local/bin/saboteur-claude"]

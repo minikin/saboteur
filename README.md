@@ -35,6 +35,10 @@ Saboteur follows ACH, the system in Meta's paper [Mutation-Guided LLM-based Test
 
 Use a rule-based tool when you want every operator covered, no LLM and no cost for each run. The two find different gaps and work well together.
 
+### It tests itself
+
+A run over all 3,000 lines of saboteur's own code made 35 mutants. The tests killed 12 and missed 23, although 48 tests passed and no function had a CRAP score above 15. After 12 more tests the same 35 mutants are all killed. Every pull request that changes the code now has to pass saboteur, see [Contributing](CONTRIBUTING.md#saboteur-tests-itself).
+
 ## Install
 
 Not released yet. These commands work from the first release on.
@@ -82,7 +86,7 @@ The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` a
 
 ## What you can rely on
 
-- The clean code must build and pass before the LLM is called, and again after the last kill. A broken environment is `BLOCKED`, never a kill.
+- The clean code must build and pass before the LLM is called, for each file before its first mutant, and again after the last kill. A broken environment is `BLOCKED`, never a kill.
 - Every changed file must match a target or an `ignore` rule. A forgotten folder blocks the run.
 - Only outcomes listed in the config count. An unknown exit code blocks the run.
 - Mutants are saved in the plan file. A retry replays them without a new LLM call, and a survivor stays until a test kills it.
@@ -100,6 +104,7 @@ Saboteur runs on Linux and macOS. Windows is not supported.
 - [Configuration](docs/config.md): every key of `saboteur.toml`, with defaults
 - [Add a language](docs/languages.md)
 - [Write a generator](docs/generators.md): the JSON your LLM command reads and prints
+- [Run in CI without an LLM](docs/ci.md): commit the mutants, and CI needs no key
 - [Mutants that change nothing](docs/dismissals.md): what to do with a survivor no test can kill
 
 ## License

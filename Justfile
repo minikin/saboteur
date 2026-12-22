@@ -2,15 +2,27 @@
 default:
     @just --list
 
-# Check formatting and lints (mirrors CI)
+# Check formatting and lints
 lint:
     cargo fmt --check
     cargo clippy --locked --all-targets -- -D warnings
 
-# Run the tests with coverage, then fail on any function that is complex and untested
+# Run all tests
 test:
-    cargo llvm-cov --locked --lcov --output-path target/lcov.info
+    cargo nextest run --locked
+
+# Run the tests with coverage and fail on any function with a CRAP score above 15
+crap:
+    cargo llvm-cov nextest --locked --lcov --output-path target/lcov.info
     cargo crap --lcov target/lcov.info --threshold 15 --fail-above
 
-# Everything to run before a push
-dev: lint test
+# Everything to run before a push. `crap` runs the tests
+dev: lint crap
+
+# Test the committed changes of this branch with saboteur, built from the base so a change cannot approve itself
+mutants base="origin/main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base=$(git merge-base '{{ base }}' HEAD)
+    cargo install --quiet --locked --git "file://$PWD" --rev "$base" --root target/saboteur saboteur
+    target/saboteur/bin/saboteur check --base "$base" --head HEAD --plan mutants.json --out target/saboteur/report.json

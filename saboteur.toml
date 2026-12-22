@@ -1,0 +1,24 @@
+# Saboteur tests its own changes with this file: `just mutants`.
+schema = 1
+ignore = [
+  "**/*.md", "tests/**", "examples/**", "scripts/**", ".github/**", "mutants.json",
+  "Cargo.toml", "Cargo.lock", "saboteur.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml",
+  "Justfile", "LICENSE", ".gitignore",
+]
+
+[generator]
+# `env` finds the generator on PATH, so the file works on every machine.
+command = ["/usr/bin/env", "saboteur-claude"]
+pass_env = ["HOME", "PATH"]
+
+[[target]]
+name = "saboteur"
+language = "rust"
+include = ["src/**/*.rs"]
+check = ["cargo", "check", "--quiet", "--locked"]
+check_rejects = 'error\[E\d+\]'
+test = [
+  ["cargo", "nextest", "run", "--locked", "--bins", "-E", "test(/^{module}::/)"],
+  ["cargo", "nextest", "run", "--locked"],
+]
+evidence = { format = "exit-code", killed = [100], no_tests = [4] }

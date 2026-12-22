@@ -724,3 +724,126 @@ fn two_runs_at_once_take_turns() {
         (Some(0), Some(0))
     );
 }
+
+#[test]
+fn a_blocked_run_remembers_its_survivors() {
+    let lab = Lab::new();
+    lab.write(
+        "test.sh",
+        ". ./src/limit.sh\nallow 2 || exit 7\nallow 9 && exit 1\nexit 0\n",
+    );
+    git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+    let (code, report) = lab.check();
+    assert_eq!((code, &report["failure"]["stage"]), (1, &json!("test")));
+    let plan: Value = serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+    let mutants = &plan["files"]["src/limit.sh"]["mutants"];
+    assert_eq!(
+        (&mutants[0]["open"], &mutants[1]["open"]),
+        (&json!(true), &json!(false))
+    );
+}
+
+#[test]
+fn changed_test_code_inside_a_rust_file_is_never_mutated() {
+    let lab = Lab::new();
+    fs::create_dir_all(lab.repo().join("rust")).unwrap();
+    lab.write("rust/a.rs", "fn a() -> u8 { 1 }\n");
+    let config = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let target = "\n[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+        test = [[\"grep\", \"-q\", \"{ 2 }\", \"{file}\"]]\n\
+        evidence = { format = \"exit-code\", killed = [1] }\n";
+    lab.write("saboteur.toml", &(config + target));
+    lab.commit();
+    lab.write(
+        "rust/a.rs",
+        "fn a() -> u8 { 2 }\n#[cfg(test)]\nmod t { fn z() {} }\n",
+    );
+    lab.commit();
+    let edit = |search: &str, replace: &str| json!({"file": "rust/a.rs", "search": search, "replace": replace});
+    lab.generator(&answer(&[
+        edit("fn z() {}", "fn y() {}"),
+        edit("{ 2 }", "{ 3 }"),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(
+        report["mutants"][0]["reject_reason"],
+        "outside_changed_lines"
+    );
+    assert_eq!(report["counts"]["killed"], 1);
+    let request = fs::read_to_string(lab.path("request")).unwrap();
+    assert!(request.contains("{ 2 }") && !request.contains("fn z"));
+}
+
+#[test]
+fn setup_runs_again_when_it_has_no_inputs_or_its_environment_changed() {
+    let lab = Lab::new();
+    let log = lab.path("setups");
+    let count = |inputs: &str, env: &str| {
+        let setup = format!(
+            "name = \"shell\"\nenv = {{ MODE = \"{env}\" }}\n\
+             setup = [{{ run = [\"sh\", \"-c\", \"echo x >> {}\"], inputs = [{inputs}] }}]",
+            log.display()
+        );
+        let mut command = lab.command("baseline");
+        command
+            .arg("--config")
+            .arg(lab.config_with("name = \"shell\"", &setup));
+        assert_eq!(lab.finish(command).0, 0);
+        fs::read_to_string(&log).unwrap().lines().count()
+    };
+    assert_eq!((count("", "a"), count("", "a")), (1, 2));
+    let file = "\"test.sh\"";
+    assert_eq!(
+        (count(file, "a"), count(file, "a"), count(file, "b")),
+        (3, 3, 4)
+    );
+}
+
+#[test]
+fn a_renamed_file_is_read_as_one_deleted_and_one_added() {
+    let lab = Lab::new();
+    lab.write("notes.md", "one\ntwo\nthree\n");
+    lab.write("src/limit.sh", BASE);
+    lab.commit();
+    git(&lab.repo(), &["mv", "notes.md", "other.md"]);
+    lab.write("src/limit.sh", HEAD);
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["ignored"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_callers_git_environment_and_old_files_do_not_reach_the_clone() {
+    let lab = Lab::new();
+    let index = lab.path("callers-index");
+    let mut command = lab.command("check");
+    command.env("GIT_INDEX_FILE", &index);
+    assert_eq!(lab.finish(command).0, 0);
+    assert!(!index.exists());
+
+    let home = fs::read_dir(lab.path("cache")).unwrap().next().unwrap();
+    let junk = home.unwrap().path().join("clone/junk");
+    fs::write(&junk, "x").unwrap();
+    assert_eq!(lab.check().0, 0);
+    assert!(!junk.exists());
+}
+
+#[test]
+fn the_cache_falls_back_to_home_and_the_report_names_the_config() {
+    let lab = Lab::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+    command
+        .args(["baseline", "--base", "main~1", "--head", "main", "--repo"])
+        .arg(lab.repo())
+        .arg("--out")
+        .arg(lab.path("report.json"))
+        .current_dir(lab.dir.path())
+        .env("XDG_CACHE_HOME", "")
+        .env("HOME", lab.dir.path());
+    let (code, report) = lab.finish(command);
+    assert_eq!(code, 0, "{report:#}");
+    assert!(lab.path(".cache/saboteur").is_dir());
+    assert_eq!(report["config"]["sha256"].as_str().unwrap().len(), 64);
+}

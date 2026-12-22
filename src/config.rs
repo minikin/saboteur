@@ -285,7 +285,7 @@ evidence = { format = "exit-code", killed = [1] }
         let config = Config::parse(BASE).unwrap();
         let target = &config.targets[0];
         assert_eq!(target.covers("web/src/a/b.ts"), Some("src/a/b.ts"));
-        assert_eq!(target.covers("website/src/b.ts"), None);
+        assert_eq!(target.covers("websrc/b.ts"), None);
         assert_eq!(target.covers("web/src/b.mts"), None);
     }
 
@@ -313,6 +313,9 @@ evidence = { format = "exit-code", killed = [1] }
                 "format = \"jest-json\"",
             ),
             ("root = \"web\"", "root = \"../web\""),
+            ("root = \"web\"", "root = \"./web\""),
+            ("name = \"a\"", "name = \"a\"\ncheck_rejects = \"x\""),
+            ("schema = 1", "schema = 1\nlimits = { baseline_secs = 0 }"),
             ("name = \"a\"", "name = \"a\"\ntypo = 1"),
             ("name = \"a\"", "name = \"a\"\ncheck = [\"c\"]"),
             ("schema = 1", "schema = 1\nlimits = { min_killed = 0 }"),

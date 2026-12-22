@@ -140,3 +140,31 @@ pub fn write_json(
     };
     write().map_err(|e| internal(&format!("cannot write {}", path.display()), e))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dismissal_needs_a_known_schema_a_reason_and_a_name() {
+        let read = |schema: u32, reason: &str, by: &str| {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let entry = serde_json::json!({"reason": reason, "by": by});
+            let all = serde_json::json!({"schema": schema, "dismissals": {"id": entry}});
+            write_json(file.path(), &all).unwrap();
+            read_dismissals(file.path())
+        };
+        assert_eq!(read(1, "same", "me").unwrap().len(), 1);
+        for (schema, reason, by) in [
+            (0, "same", "me"),
+            (2, "same", "me"),
+            (1, " ", "me"),
+            (1, "same", ""),
+        ] {
+            assert!(
+                matches!(read(schema, reason, by), Err(Stop::Usage(_))),
+                "{schema} {reason} {by}"
+            );
+        }
+    }
+}
