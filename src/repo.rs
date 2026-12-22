@@ -1,0 +1,287 @@
+//! Git access. The caller's repository is only read. All work happens in a private clone that borrows its objects.
+
+use std::fs::{self, File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
+use crate::exec::{self, Interrupt, Spec};
+use crate::stop::{Failure, Result, Stage, Stop, internal};
+
+const GIT_LIMIT: Duration = Duration::from_secs(300);
+
+pub struct Repo {
+    dir: PathBuf,
+    interrupt: Interrupt,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Change {
+    pub path: String,
+    pub old_mode: String,
+    pub new_mode: String,
+    pub old_blob: String,
+    pub new_blob: String,
+}
+
+impl Change {
+    pub fn deleted(&self) -> bool {
+        self.new_mode == "000000"
+    }
+
+    pub fn added(&self) -> bool {
+        self.old_mode == "000000"
+    }
+
+    /// Regular files only. Symlinks and submodules have no source text of their own.
+    pub fn is_file(&self) -> bool {
+        self.new_mode.starts_with("100") && (self.added() || self.old_mode.starts_with("100"))
+    }
+}
+
+pub fn sha256(parts: &[&[u8]]) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    format!("{:x}", hash.finalize())
+}
+
+fn git(
+    dir: &Path,
+    args: &[&str],
+    interrupt: &Interrupt,
+) -> Result<Vec<u8>> {
+    let command: Vec<String> = [
+        "git",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.autocrlf=false",
+    ]
+    .iter()
+    .chain(args)
+    .map(|&arg| arg.to_owned())
+    .collect();
+    let spec = Spec {
+        argv: &command,
+        cwd: dir,
+        only_env: None,
+        env: &[],
+        stdin: None,
+        limit: GIT_LIMIT,
+    };
+    let mut out = exec::run(&spec, Stage::Diff, interrupt)?;
+    if out.succeeded() {
+        out.stdout()
+    } else {
+        Err(out.failure(Stage::Diff, "git failed", &command)?.into())
+    }
+}
+
+fn line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .trim_end_matches('\n')
+        .to_owned()
+}
+
+impl Repo {
+    pub fn open(
+        dir: &Path,
+        interrupt: Interrupt,
+    ) -> Result<Self> {
+        let dir = fs::canonicalize(dir)
+            .map_err(|e| Stop::Usage(format!("--repo {}: {e}", dir.display())))?;
+        Ok(Self { dir, interrupt })
+    }
+
+    fn git(
+        &self,
+        args: &[&str],
+    ) -> Result<Vec<u8>> {
+        git(&self.dir, args, &self.interrupt)
+    }
+
+    pub fn commit(
+        &self,
+        rev: &str,
+    ) -> Result<String> {
+        let wanted = format!("{rev}^{{commit}}");
+        self.git(&["rev-parse", "--verify", "--end-of-options", &wanted])
+            .map(|bytes| line(&bytes))
+            .map_err(|_| Stop::Usage(format!("{rev:?} is not a commit in this repository")))
+    }
+
+    /// The number of commits between the two. A base that is not an ancestor would mix in changes made by others.
+    pub fn distance(
+        &self,
+        base: &str,
+        head: &str,
+    ) -> Result<u64> {
+        if self
+            .git(&["merge-base", "--is-ancestor", base, head])
+            .is_err()
+        {
+            return Err(Stop::Usage(
+                "base is not an ancestor of head, pass their merge base".to_owned(),
+            ));
+        }
+        let count = line(&self.git(&["rev-list", "--count", &format!("{base}..{head}")])?);
+        count.parse().map_err(|e| internal("git rev-list", e))
+    }
+
+    pub fn changes(
+        &self,
+        base: &str,
+        head: &str,
+    ) -> Result<Vec<Change>> {
+        let raw = self.git(&[
+            "diff",
+            "--raw",
+            "-z",
+            "--no-abbrev",
+            "--no-renames",
+            "--no-ext-diff",
+            base,
+            head,
+        ])?;
+        let broken = || Failure::new(Stage::Diff, "cannot read the list of changed files");
+        let text = String::from_utf8(raw)
+            .map_err(|_| Failure::new(Stage::Diff, "a changed path is not UTF-8"))?;
+        let mut fields = text.split_terminator('\0');
+        let mut changes = Vec::new();
+        while let Some(meta) = fields.next() {
+            let path = fields.next().ok_or_else(broken)?.to_owned();
+            let meta: Vec<&str> = meta
+                .strip_prefix(':')
+                .ok_or_else(broken)?
+                .split(' ')
+                .collect();
+            let [old_mode, new_mode, old_blob, new_blob, _status] = meta[..] else {
+                return Err(broken().into());
+            };
+            let own = str::to_owned;
+            changes.push(Change {
+                path,
+                old_mode: own(old_mode),
+                new_mode: own(new_mode),
+                old_blob: own(old_blob),
+                new_blob: own(new_blob),
+            });
+        }
+        Ok(changes)
+    }
+
+    pub fn blob(
+        &self,
+        id: &str,
+    ) -> Result<Vec<u8>> {
+        self.git(&["cat-file", "blob", id])
+    }
+
+    pub fn file_at(
+        &self,
+        commit: &str,
+        path: &str,
+    ) -> Option<Vec<u8>> {
+        self.git(&["cat-file", "blob", &format!("{commit}:{path}")])
+            .ok()
+    }
+
+    /// Check out `head` in this repository's private clone. The lock lives as long as the returned value.
+    pub fn workspace(
+        &self,
+        cache: &Path,
+        head: &str,
+        wait: Duration,
+    ) -> Result<Workspace> {
+        let common =
+            line(&self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+        let home = cache.join(&sha256(&[common.as_bytes()])[..16]);
+        let io = |e| internal("cache folder", e);
+        fs::create_dir_all(&home).map_err(io)?;
+        let lock = File::create(home.join("lock")).map_err(io)?;
+        self.acquire(&lock, wait)?;
+        let workspace = Workspace {
+            root: home.join("clone"),
+            state: home.join("setup"),
+            _lock: lock,
+        };
+        let objects = Path::new(&common).join("objects");
+        if self.check_out(&workspace, &objects, head).is_err() {
+            // The clone can be damaged by a power cut. It holds nothing that cannot be rebuilt.
+            for dir in [&workspace.root, &workspace.state] {
+                if dir.exists() {
+                    fs::remove_dir_all(dir).map_err(io)?;
+                }
+            }
+            self.check_out(&workspace, &objects, head)?;
+        }
+        Ok(workspace)
+    }
+
+    fn acquire(
+        &self,
+        lock: &File,
+        wait: Duration,
+    ) -> Result<()> {
+        let started = Instant::now();
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::Error(e)) => return Err(internal("workspace lock", e)),
+                Err(TryLockError::WouldBlock) if self.interrupt.is_set() => {
+                    return Err(Failure::new(Stage::Interrupted, "stopped by a signal").into());
+                },
+                Err(TryLockError::WouldBlock) if started.elapsed() >= wait => {
+                    return Err(
+                        Failure::new(Stage::Baseline, "another run holds the workspace").into(),
+                    );
+                },
+                Err(TryLockError::WouldBlock) => sleep(Duration::from_millis(200)),
+            }
+        }
+    }
+
+    fn check_out(
+        &self,
+        workspace: &Workspace,
+        objects: &Path,
+        head: &str,
+    ) -> Result<()> {
+        let root = &workspace.root;
+        let io = |e| internal("private clone", e);
+        fs::create_dir_all(root).map_err(io)?;
+        fs::create_dir_all(&workspace.state).map_err(io)?;
+        if !root.join(".git").exists() {
+            let format = line(&self.git(&["rev-parse", "--show-object-format"])?);
+            git(
+                root,
+                &["init", "--quiet", &format!("--object-format={format}")],
+                &self.interrupt,
+            )?;
+        }
+        let info = root.join(".git/objects/info");
+        fs::create_dir_all(&info).map_err(io)?;
+        fs::write(info.join("alternates"), format!("{}\n", objects.display())).map_err(io)?;
+        // Left by a killed run. No other run can own it, because this one holds the lock.
+        let _ = fs::remove_file(root.join(".git/index.lock"));
+        // Ignored files stay, because they are the warm build and the installed dependencies.
+        git(
+            root,
+            &["checkout", "--quiet", "--force", "--detach", head],
+            &self.interrupt,
+        )?;
+        git(root, &["clean", "-ffdq"], &self.interrupt).map(drop)
+    }
+}
+
+pub struct Workspace {
+    pub root: PathBuf,
+    /// One file per finished setup command.
+    pub state: PathBuf,
+    _lock: File,
+}

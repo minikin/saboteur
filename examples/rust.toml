@@ -1,0 +1,21 @@
+schema = 1
+ignore = ["**/tests/**", "**/Cargo.toml", "Cargo.lock", "saboteur.toml", "**/*.md"]
+
+[generator]
+command = ["/usr/local/bin/saboteur-claude"]
+pass_env = ["HOME", "PATH"]
+
+[[target]]
+name = "rust"
+# Skips `#[cfg(test)]` code and edits that only touch comments, and fills {package}, {cargo_target} and {module}.
+language = "rust"
+include = ["src/**/*.rs", "crates/*/src/**/*.rs"]
+check = ["cargo", "check", "--quiet", "-p", "{package}", "{cargo_target}"]
+# A compiler error with a code comes from the mutant. A linker or network error does not, and blocks the run.
+check_rejects = 'error\[E\d+\]'
+# Fast tests first. The wide command runs only when the fast one does not notice the mutant.
+test = [
+  ["cargo", "nextest", "run", "-p", "{package}", "{cargo_target}", "-E", "test(/^{module}::/)"],
+  ["cargo", "nextest", "run", "--workspace"],
+]
+evidence = { format = "exit-code", killed = [100], no_tests = [4] }

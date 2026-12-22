@@ -1,0 +1,327 @@
+//! `saboteur.toml`. All knowledge about a project lives here.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use globset::{Glob, GlobBuilder, GlobMatcher};
+use regex::Regex;
+use serde::Deserialize;
+
+use crate::stop::{Result, Stop};
+
+pub const FILE_NAME: &str = "saboteur.toml";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    schema: u32,
+    #[serde(default)]
+    pub ignore: Vec<Pattern>,
+    #[serde(default)]
+    pub limits: Limits,
+    pub generator: Generator,
+    #[serde(rename = "target")]
+    pub targets: Vec<Target>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    pub baseline_secs: u64,
+    pub total_secs: u64,
+    pub mutant_floor_secs: u64,
+    pub min_killed: usize,
+    pub prompt_bytes: usize,
+    pub mutants_per_call: usize,
+    pub max_generator_calls: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            baseline_secs: 1800,
+            total_secs: 1500,
+            mutant_floor_secs: 60,
+            min_killed: 2,
+            prompt_bytes: 26_000,
+            mutants_per_call: 5,
+            max_generator_calls: 12,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Generator {
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub pass_env: Vec<String>,
+    #[serde(default = "Generator::default_timeout")]
+    pub timeout_secs: u64,
+}
+
+impl Generator {
+    fn default_timeout() -> u64 {
+        300
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    Rust,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub name: String,
+    #[serde(default)]
+    pub root: String,
+    pub language: Option<Language>,
+    pub include: Vec<Pattern>,
+    #[serde(default)]
+    pub setup: Vec<Setup>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    pub check: Option<Vec<String>>,
+    pub check_rejects: Option<Rejects>,
+    pub test: Vec<Vec<String>>,
+    pub evidence: Evidence,
+    pub normalize: Option<Vec<String>>,
+    #[serde(default)]
+    pub prompt_hints: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setup {
+    pub run: Vec<String>,
+    /// Files, relative to the target root, whose content decides if the command runs again. Empty means every run.
+    #[serde(default)]
+    pub inputs: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "format", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Evidence {
+    JestJson,
+    ExitCode {
+        killed: Vec<i32>,
+        #[serde(default)]
+        no_tests: Vec<i32>,
+    },
+}
+
+/// A glob in which `*` stops at `/`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Pattern(GlobMatcher);
+
+impl TryFrom<String> for Pattern {
+    type Error = globset::Error;
+
+    fn try_from(text: String) -> std::result::Result<Self, Self::Error> {
+        let glob: Glob = GlobBuilder::new(&text).literal_separator(true).build()?;
+        Ok(Self(glob.compile_matcher()))
+    }
+}
+
+impl Pattern {
+    pub fn matches(
+        &self,
+        path: &str,
+    ) -> bool {
+        self.0.is_match(path)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.glob().glob()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Rejects(pub Regex);
+
+impl TryFrom<String> for Rejects {
+    type Error = regex::Error;
+
+    fn try_from(text: String) -> std::result::Result<Self, Self::Error> {
+        Regex::new(&text).map(Self)
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self> {
+        let config: Self =
+            toml::from_str(text).map_err(|e| Stop::Usage(format!("invalid config: {e}")))?;
+        config
+            .validate()
+            .map_err(|why| Stop::Usage(format!("invalid config: {why}")))?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        if self.schema != 1 {
+            return Err(format!("schema {} is not supported", self.schema));
+        }
+        let limits = &self.limits;
+        let numbers = [
+            ("baseline_secs", limits.baseline_secs),
+            ("total_secs", limits.total_secs),
+            ("mutant_floor_secs", limits.mutant_floor_secs),
+            ("min_killed", limits.min_killed as u64),
+            ("prompt_bytes", limits.prompt_bytes as u64),
+            ("mutants_per_call", limits.mutants_per_call as u64),
+            ("max_generator_calls", limits.max_generator_calls as u64),
+            ("generator.timeout_secs", self.generator.timeout_secs),
+        ];
+        if let Some((name, _)) = numbers.iter().find(|(_, value)| *value == 0) {
+            return Err(format!("{name} must be at least 1"));
+        }
+        // It runs outside the repository, and a path inside it would let the change under test pick its own mutants.
+        if !self
+            .generator
+            .command
+            .first()
+            .is_some_and(|program| Path::new(program).is_absolute())
+        {
+            return Err("generator.command must start with an absolute path".to_owned());
+        }
+        if self.targets.is_empty() {
+            return Err("at least one [[target]] is needed".to_owned());
+        }
+        for (index, target) in self.targets.iter().enumerate() {
+            target
+                .validate()
+                .map_err(|why| format!("target {:?}: {why}", target.name))?;
+            if self.targets[..index]
+                .iter()
+                .any(|other| other.name == target.name)
+            {
+                return Err(format!("target {:?} is defined twice", target.name));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Target {
+    fn validate(&self) -> std::result::Result<(), String> {
+        let root = Path::new(&self.root);
+        if root.is_absolute()
+            || root
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(
+                "root must be a plain relative path, or left out for the repository root"
+                    .to_owned(),
+            );
+        }
+        if self.test.is_empty() || self.test.iter().any(Vec::is_empty) {
+            return Err("test needs at least one command".to_owned());
+        }
+        if self.check.is_some() != self.check_rejects.is_some() {
+            return Err("check and check_rejects go together".to_owned());
+        }
+        match &self.evidence {
+            Evidence::JestJson
+                if !self
+                    .test
+                    .iter()
+                    .all(|c| c.iter().any(|a| a.contains("{report}"))) =>
+            {
+                Err("every jest-json test command needs {report}".to_owned())
+            },
+            Evidence::ExitCode { killed, no_tests }
+                if killed.is_empty()
+                    || killed.contains(&0)
+                    || no_tests.iter().any(|c| *c == 0 || killed.contains(c)) =>
+            {
+                Err("exit-code needs killed codes, without 0 and without overlap".to_owned())
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// The path relative to the target root, when this target covers it.
+    pub fn covers<'p>(
+        &self,
+        path: &'p str,
+    ) -> Option<&'p str> {
+        let local = if self.root.is_empty() {
+            path
+        } else {
+            path.strip_prefix(self.root.trim_end_matches('/'))?
+                .strip_prefix('/')?
+        };
+        self.include
+            .iter()
+            .any(|p| p.matches(local))
+            .then_some(local)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = r#"
+schema = 1
+[generator]
+command = ["/bin/gen"]
+[[target]]
+name = "a"
+root = "web"
+include = ["src/**/*.{ts,tsx}"]
+test = [["t"]]
+evidence = { format = "exit-code", killed = [1] }
+"#;
+
+    #[test]
+    fn a_target_covers_only_its_own_root() {
+        let config = Config::parse(BASE).unwrap();
+        let target = &config.targets[0];
+        assert_eq!(target.covers("web/src/a/b.ts"), Some("src/a/b.ts"));
+        assert_eq!(target.covers("website/src/b.ts"), None);
+        assert_eq!(target.covers("web/src/b.mts"), None);
+    }
+
+    #[test]
+    fn the_example_configs_are_valid() {
+        for text in [
+            include_str!("../examples/rust.toml"),
+            include_str!("../examples/typescript.toml"),
+            include_str!("../examples/python.toml"),
+            include_str!("../examples/go.toml"),
+        ] {
+            Config::parse(text).unwrap();
+        }
+    }
+
+    #[test]
+    fn unsafe_or_unclear_configs_are_refused() {
+        for (from, to) in [
+            ("schema = 1", "schema = 2"),
+            ("\"/bin/gen\"", "\"./gen\""),
+            ("killed = [1]", "killed = [0]"),
+            ("killed = [1]", "killed = [1], no_tests = [1]"),
+            (
+                "format = \"exit-code\", killed = [1]",
+                "format = \"jest-json\"",
+            ),
+            ("root = \"web\"", "root = \"../web\""),
+            ("name = \"a\"", "name = \"a\"\ntypo = 1"),
+            ("name = \"a\"", "name = \"a\"\ncheck = [\"c\"]"),
+            ("schema = 1", "schema = 1\nlimits = { min_killed = 0 }"),
+        ] {
+            assert!(BASE.contains(from));
+            assert!(
+                matches!(Config::parse(&BASE.replace(from, to)), Err(Stop::Usage(_))),
+                "{to}"
+            );
+        }
+    }
+}

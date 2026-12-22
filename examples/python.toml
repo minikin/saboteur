@@ -1,0 +1,16 @@
+schema = 1
+ignore = ["tests/**", "pyproject.toml", "saboteur.toml", ".gitignore", "**/*.md"]
+
+[generator]
+command = ["/usr/local/bin/saboteur-claude"]
+pass_env = ["HOME", "PATH"]
+
+[[target]]
+name = "python"
+include = ["**/*.py"]
+env = { PYTHONDONTWRITEBYTECODE = "1", PYTHONPATH = "." }
+check = ["python3", "-m", "py_compile", "{file}"]
+check_rejects = "SyntaxError|IndentationError"
+normalize = ["python3", "-c", "import ast,sys; print(ast.dump(ast.parse(sys.stdin.read())))"]
+test = [["python3", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"]]
+evidence = { format = "exit-code", killed = [1], no_tests = [5] }

@@ -1,0 +1,37 @@
+# Configuration
+
+Everything saboteur knows about a project is in `saboteur.toml`. Unknown keys are an error.
+
+```toml
+schema = 1
+ignore = ["docs/**", "**/*.md"]     # changed files that need no mutants
+
+[limits]                            # all optional, defaults shown
+baseline_secs = 1800                # setup, build and tests of the clean code
+total_secs = 1500                   # everything after that
+mutant_floor_secs = 60              # a mutant's tests get 3 times the clean run, and at least this
+min_killed = 2                      # for each target, or fewer when fewer lines changed
+prompt_bytes = 26000
+mutants_per_call = 5
+max_generator_calls = 12
+
+[generator]
+command = ["/absolute/path"]        # outside the repository on purpose
+pass_env = ["HOME", "PATH"]         # it gets no other variable
+timeout_secs = 300
+
+[[target]]                          # the first target that matches a file is used
+name = "api"
+root = "services/api"               # commands run here, and paths below are relative to it
+include = ["src/**/*.ts"]           # `*` stops at `/`
+env = { CI = "1" }
+setup = [{ run = ["npm", "ci"], inputs = ["package-lock.json"] }]
+check = ["npx", "tsc", "--noEmit"]  # optional, a fast way to drop mutants that do not compile
+check_rejects = 'error TS\d+'       # output that blames the mutant and not the machine
+normalize = ["..."]                 # optional, reads code on stdin and prints it without comments and spacing
+test = [["..."], ["..."]]           # run in order until one fails
+evidence = { format = "exit-code", killed = [1], no_tests = [5] }
+prompt_hints = ["One sentence about this code base"]
+```
+
+Placeholders in `check`, `test` and `normalize`: `{file}` (relative to `root`), `{loader}` (the file extension) and `{report}` (a path for the test report, only in `test`). With `language = "rust"` also `{package}`, `{cargo_target}` and `{module}`.

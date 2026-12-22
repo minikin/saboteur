@@ -1,0 +1,107 @@
+# saboteur
+
+Saboteur breaks the code you just changed and checks that your tests notice.
+
+It reads a git diff, asks an LLM for small realistic bugs in the changed lines, and runs your tests against each one. If the tests still pass, the bug survived and the run fails. It works with any language, any test runner and any LLM: those are commands in one config file, not code in this tool.
+
+## Why not classic mutation testing
+
+Classic tools change code by fixed rules: `<` becomes `<=`, `+` becomes `-`, a function returns a default. That gives many mutants, and few of them look like a bug a person would write. An LLM reads the code and writes a few that do.
+
+In [a study of 851 real Java bugs](https://arxiv.org/abs/2406.09843), LLM mutants matched 76.47% of the bugs and rule-based mutants 44.15%. A bug counts as matched when the tests that reveal it also fail on at least one mutant. The price is more broken mutants: 32.73 points more did not compile and 3.64 points more changed nothing. That is why saboteur checks every mutant before it counts.
+
+Here are both kinds on one change, 183 lines of saboteur's own production code, on the same 4-core machine:
+
+| | saboteur | cargo-mutants 27.1.0 |
+| --- | --- | --- |
+| Mutants | 6 | 62 |
+| Test gaps found | 2 | 1, which saboteur found too |
+| Time | 58 s, plus 7 s for the LLM | 2 min 27 s with 2 jobs |
+
+This is one run on one change, so read it as an example and not as a benchmark. The gap that only the LLM found needed two test files, one failing and one crashed. No single operator swap produces that bug.
+
+### Where the idea comes from
+
+Saboteur follows ACH, the system in Meta's paper [Mutation-Guided LLM-based Test Generation at Meta](https://arxiv.org/abs/2501.12862): a few specific mutants from an LLM in place of many generic ones. Meta ran it on 10,795 Kotlin classes, and engineers in its trials accepted 73% of the tests it led to. ACH also writes the tests. Saboteur does not. It gives a verdict on yours, for any language and with any LLM. Mutating only the lines of a change is how [Google](https://arxiv.org/abs/2102.11378) made mutation testing practical in code review.
+
+### Other tools
+
+| Tool | Mutants from | Languages | Only changed lines |
+| --- | --- | --- | --- |
+| saboteur | Any LLM | Any, through config | Yes, and it blocks when a changed file has no rule |
+| [cargo-mutants](https://crates.io/crates/cargo-mutants) | Rules | Rust | Yes, with `--in-diff` |
+| [mutahunter](https://pypi.org/project/mutahunter) | LLM | Any | Not mentioned on its page |
+| [LLMorpheus](https://github.com/neu-se/llmorpheus) | LLM | JavaScript, TypeScript | Not mentioned on its page |
+
+Use a rule-based tool when you want every operator covered, no LLM and no cost for each run. The two find different gaps and work well together.
+
+## Install
+
+Not released yet. These commands work from the first release on.
+
+```sh
+cargo binstall saboteur          # ready binary, nothing is compiled
+cargo install saboteur --locked  # from source, Rust 1.89 or newer
+```
+
+You do not need Rust. This does the same without Cargo, here for Linux on x86_64:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/minikin/saboteur/releases/latest/download/saboteur-x86_64-unknown-linux-musl.tar.gz | sudo tar xz -C /usr/local/bin
+```
+
+The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` and `x86_64-apple-darwin`. Saboteur needs `git` at run time and nothing else.
+
+## Use
+
+1. Copy the closest config from [`examples/`](examples) to `saboteur.toml` in your repository and commit it.
+2. Install a generator, the command that calls your LLM. [`examples/saboteur-claude`](examples/saboteur-claude) is one in a few lines of shell.
+3. Check the setup. This builds and tests the clean code and never calls the LLM:
+
+   ```sh
+   saboteur baseline --base main --head HEAD --out report.json --config saboteur.toml
+   ```
+
+4. Test the change:
+
+   ```sh
+   saboteur check --base main --head HEAD --out report.json --plan plan.json
+   ```
+
+`--base` must be an ancestor of `--head`. Use `$(git merge-base main HEAD)` when main has moved on. The config is read from the base commit, so a change cannot loosen its own rules. Pass `--config` to use a file instead.
+
+| Exit | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | `PASS` | Enough mutants were killed and none is open |
+| 0 | `NOT_APPLICABLE` | No production code changed what runs |
+| 0 | `READY` | `baseline` only: the clean code builds and passes |
+| 1 | `SURVIVORS` | The tests missed a mutant, or no test ran for it. Add a test |
+| 2 | | Bad arguments or config. There is no report |
+| 3 | `TIMEOUT` | A mutant made the tests hang |
+| 4 | `BLOCKED` | The run proves nothing. `failure` in the report names the stage and the command |
+
+## What you can rely on
+
+- The clean code must build and pass before the LLM is called, and again after the last kill. A broken environment is `BLOCKED`, never a kill.
+- Every changed file must match a target or an `ignore` rule. A forgotten folder blocks the run.
+- Only outcomes listed in the config count. An unknown exit code blocks the run.
+- Mutants are saved in the plan file. A retry replays them without a new LLM call, and a survivor stays until a test kills it.
+- The LLM sees only the changed code around the diff. It runs in an empty folder and never sees the tests, except for tests inside a source file when the language has no built-in support.
+- Your repository is not changed. The work happens in a private clone in the cache folder.
+
+## Safety
+
+Saboteur runs your build and your tests on code that an LLM changed. A mutant can delete the wrong folder or call the wrong service. Run it where your tests may do anything: a container or a throwaway machine, without production credentials.
+
+Saboteur runs on Linux and macOS. Windows is not supported.
+
+## Documentation
+
+- [Configuration](docs/config.md): every key of `saboteur.toml`, with defaults
+- [Add a language](docs/languages.md)
+- [Write a generator](docs/generators.md): the JSON your LLM command reads and prints
+- [Mutants that change nothing](docs/dismissals.md): what to do with a survivor no test can kill
+
+## License
+
+MIT. See the [LICENSE](LICENSE) file.

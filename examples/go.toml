@@ -1,0 +1,15 @@
+schema = 1
+ignore = ["**/*_test.go", "go.mod", "go.sum", "saboteur.toml", "**/*.md"]
+
+[generator]
+command = ["/usr/local/bin/saboteur-claude"]
+pass_env = ["HOME", "PATH"]
+
+[[target]]
+name = "go"
+include = ["**/*.go"]
+check = ["go", "vet", "./..."]
+check_rejects = 'vet: .*\.go:\d+'
+normalize = ["gofmt", "-s"]
+test = [["go", "test", "./..."]]
+evidence = { format = "exit-code", killed = [1] }

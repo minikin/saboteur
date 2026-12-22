@@ -1,0 +1,37 @@
+# Push a tag like v0.1.0 to build the archives that `cargo binstall saboteur` downloads.
+name: release
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: write }
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag must match the crate version
+        run: test "$GITHUB_REF_NAME" = "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+      - run: rustup target add "$TARGET"
+      - run: cargo build --locked --release --target "$TARGET"
+      - run: tar -czf "saboteur-$TARGET.tar.gz" -C "target/$TARGET/release" saboteur
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ matrix.target }}", path: "saboteur-*.tar.gz" }
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { merge-multiple: true }
+      - run: sha256sum saboteur-*.tar.gz > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" saboteur-*.tar.gz SHA256SUMS --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
