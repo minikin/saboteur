@@ -43,9 +43,13 @@ struct Subject {
     head_key: String,
 }
 
-/// A test command and how long it took on clean code.
+/// What was already proved on clean code.
+#[derive(Default)]
 struct Baseline {
+    checked: BTreeSet<(usize, Vec<String>)>,
+    /// Test commands and how long they took.
     clean: HashMap<(usize, Vec<String>), Duration>,
+    time_left: Duration,
 }
 
 pub struct Run {
@@ -59,6 +63,9 @@ pub struct Run {
     plan: Plan,
     plan_info: PlanInfo,
     timing: Timing,
+    baseline: Baseline,
+    /// The end of the time for everything after the baseline.
+    deadline: Instant,
 }
 
 fn millis(duration: Duration) -> u64 {
@@ -84,6 +91,8 @@ impl Run {
             plan: Plan::default(),
             plan_info: PlanInfo::default(),
             timing: Timing::default(),
+            baseline: Baseline::default(),
+            deadline: Instant::now(),
         }
     }
 
@@ -113,15 +122,16 @@ impl Run {
         if self.subjects.is_empty() {
             return Ok(());
         }
-        let baseline = self.prove_baseline(&workspace, deadline)?;
         self.timing.baseline = millis(self.started.elapsed());
+        self.baseline.time_left = left(deadline);
+        self.prove_baseline(&workspace)?;
         let Some(plan_path) = self.inputs.plan_path.clone() else {
             return Ok(());
         };
 
-        let deadline = Instant::now() + Duration::from_secs(self.inputs.config.limits.total_secs);
+        self.deadline = Instant::now() + Duration::from_secs(self.inputs.config.limits.total_secs);
         self.plan = Plan::load(&plan_path);
-        let result = self.mutate(&workspace, &baseline, deadline, &plan_path);
+        let result = self.mutate(&workspace, &plan_path);
         self.mark_open();
         crate::report::write_json(&plan_path, &self.plan)?;
         result
@@ -130,11 +140,9 @@ impl Run {
     fn mutate(
         &mut self,
         workspace: &Workspace,
-        baseline: &Baseline,
-        deadline: Instant,
         plan_path: &Path,
     ) -> Result<()> {
-        self.complete_plan(deadline)?;
+        self.complete_plan()?;
         // The mutants are paid for. A crash from here on must not lose them.
         crate::report::write_json(plan_path, &self.plan)?;
         let planned: Vec<Mutant> = self
@@ -144,9 +152,9 @@ impl Run {
             .flat_map(|file| file.mutants.iter().map(|m| m.mutant.clone()))
             .collect();
         for mutant in planned {
-            self.test_mutant(workspace, baseline, deadline, &mutant)?;
+            self.test_mutant(workspace, &mutant)?;
         }
-        self.top_up(workspace, baseline, deadline)?;
+        self.top_up(workspace)?;
         self.confirm_clean(workspace)
     }
 
@@ -536,41 +544,64 @@ impl Run {
         Ok(Some((out, argv)))
     }
 
-    /// Build and test the clean code with every command a mutant will need.
+    /// Prove one file of each target before the generator is paid. The others follow when they get a mutant.
     fn prove_baseline(
-        &self,
+        &mut self,
         workspace: &Workspace,
-        deadline: Instant,
-    ) -> Result<Baseline> {
-        let mut clean = HashMap::new();
-        let mut checked = BTreeSet::new();
-        for subject in &self.subjects {
-            let target = &self.inputs.config.targets[subject.target];
-            if let Some(template) = &target.check
-                && checked.insert((
-                    subject.target,
-                    self.render(workspace, subject, template, None)?,
-                ))
-                && let Some((mut out, argv)) =
-                    self.check(workspace, subject, left(deadline), Stage::Baseline)?
+    ) -> Result<()> {
+        let all = self.inputs.plan_path.is_none();
+        let mut targets = BTreeSet::new();
+        for index in 0..self.subjects.len() {
+            if targets.insert(self.subjects[index].target) || all {
+                self.prove_clean(workspace, index)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Build and test the clean code with every command a mutant in this file will need.
+    fn prove_clean(
+        &mut self,
+        workspace: &Workspace,
+        index: usize,
+    ) -> Result<()> {
+        let started = Instant::now();
+        let deadline = started + self.baseline.time_left;
+        let subject = &self.subjects[index];
+        let target = &self.inputs.config.targets[subject.target];
+        if let Some(template) = &target.check
+            && let Some(argv) = self.render(workspace, subject, template, None)?
+            && !self
+                .baseline
+                .checked
+                .contains(&(subject.target, argv.clone()))
+        {
+            if let Some((mut out, argv)) =
+                self.check(workspace, subject, left(deadline), Stage::Baseline)?
                 && !out.succeeded()
             {
                 return Err(out
                     .failure(Stage::Baseline, "the clean code fails its check", &argv)?
                     .into());
             }
-            for template in &target.test {
-                let Some(key) = self.render(workspace, subject, template, None)? else {
-                    continue;
-                };
-                if clean.contains_key(&(subject.target, key.clone())) {
-                    continue;
-                }
+            self.baseline.checked.insert((subject.target, argv));
+        }
+        for template in &target.test {
+            let Some(argv) = self.render(workspace, subject, template, None)? else {
+                continue;
+            };
+            let key = (subject.target, argv);
+            if !self.baseline.clean.contains_key(&key) {
                 let elapsed = self.clean_test(workspace, subject, template, left(deadline))?;
-                clean.insert((subject.target, key), elapsed);
+                self.baseline.clean.insert(key, elapsed);
             }
         }
-        Ok(Baseline { clean })
+        // It has its own limit, so it takes nothing from the time for mutants.
+        let spent = started.elapsed();
+        self.baseline.time_left = self.baseline.time_left.saturating_sub(spent);
+        self.deadline += spent;
+        self.timing.baseline += millis(spent);
+        Ok(())
     }
 
     fn clean_test(
@@ -662,10 +693,7 @@ impl Run {
     }
 
     /// Reuse what still fits, then ask for the rest.
-    fn complete_plan(
-        &mut self,
-        deadline: Instant,
-    ) -> Result<()> {
+    fn complete_plan(&mut self) -> Result<()> {
         let mut missing = Vec::new();
         for (index, subject) in self.subjects.iter().enumerate() {
             let key = self.plan_key(subject);
@@ -713,7 +741,7 @@ impl Run {
             return Err(Failure::new(Stage::TooLarge, message).into());
         }
         for (target, batch) in requests {
-            for mutant in self.generate(target, &batch, deadline)? {
+            for mutant in self.generate(target, &batch)? {
                 self.remember(mutant);
             }
         }
@@ -771,7 +799,6 @@ impl Run {
         &mut self,
         target: usize,
         batch: &[Segment],
-        deadline: Instant,
     ) -> Result<Vec<Mutant>> {
         let config = &self.inputs.config;
         let files: BTreeSet<&str> = batch.iter().map(|s| s.file.as_str()).collect();
@@ -783,8 +810,8 @@ impl Run {
         let max = config.limits.mutants_per_call;
         let request = plan::request(batch, &config.targets[target].prompt_hints, &tried, max);
         let stdin = serde_json::to_vec(&request).map_err(|e| internal("generator request", e))?;
-        let limit = left(deadline).min(Duration::from_secs(config.generator.timeout_secs));
-        out_of_time(deadline)?;
+        let limit = left(self.deadline).min(Duration::from_secs(config.generator.timeout_secs));
+        out_of_time(self.deadline)?;
         // An empty folder, so a generator that looks around finds no tests.
         let blind = tempfile::tempdir().map_err(|e| internal("temporary folder", e))?;
         let argv = &config.generator.command;
@@ -830,8 +857,6 @@ impl Run {
     fn top_up(
         &mut self,
         workspace: &Workspace,
-        baseline: &Baseline,
-        deadline: Instant,
     ) -> Result<()> {
         let targets: Vec<usize> = self
             .used_targets()
@@ -851,9 +876,9 @@ impl Run {
                 if turn > requests.len() * 2 {
                     break;
                 }
-                for mutant in self.generate(target, batch, deadline)? {
+                for mutant in self.generate(target, batch)? {
                     self.remember(mutant.clone());
-                    self.test_mutant(workspace, baseline, deadline, &mutant)?;
+                    self.test_mutant(workspace, &mutant)?;
                 }
             }
         }
@@ -876,8 +901,6 @@ impl Run {
     fn test_mutant(
         &mut self,
         workspace: &Workspace,
-        baseline: &Baseline,
-        deadline: Instant,
         mutant: &Mutant,
     ) -> Result<()> {
         let mut result = MutantResult {
@@ -909,13 +932,14 @@ impl Run {
                 return Ok(());
             },
         };
-        out_of_time(deadline)?;
+        self.prove_clean(workspace, index)?;
+        out_of_time(self.deadline)?;
 
         let subject = &self.subjects[index];
         let file = workspace.root.join(&subject.path);
         let write = |text: &str| fs::write(&file, text).map_err(|e| internal("write a mutant", e));
         write(&text)?;
-        let tested = self.judge(workspace, baseline, deadline, subject, &mut result);
+        let tested = self.judge(workspace, subject, &mut result);
         write(&subject.head_text)?;
         result.status = tested?;
         if matches!(
@@ -959,13 +983,11 @@ impl Run {
     fn judge(
         &self,
         workspace: &Workspace,
-        baseline: &Baseline,
-        deadline: Instant,
         subject: &Subject,
         result: &mut MutantResult,
     ) -> Result<Status> {
         let target = &self.inputs.config.targets[subject.target];
-        if self.is_rejected_by_check(workspace, deadline, subject, result)? {
+        if self.is_rejected_by_check(workspace, subject, result)? {
             return Ok(Status::CheckFailed);
         }
         let mut status = Status::NoTests;
@@ -973,12 +995,13 @@ impl Run {
             let Some(key) = self.render(workspace, subject, template, None)? else {
                 continue;
             };
-            let clean = baseline
+            let clean = self
+                .baseline
                 .clean
                 .get(&(subject.target, key))
                 .copied()
                 .unwrap_or_default();
-            let limit = self.test_limit(clean).min(left(deadline));
+            let limit = self.test_limit(clean).min(left(self.deadline));
             let Some((outcome, mut out, argv)) =
                 self.run_test(workspace, subject, template, limit, Stage::Test)?
             else {
@@ -986,7 +1009,7 @@ impl Run {
             };
             result.test_ms += millis(out.elapsed);
             if out.timed_out {
-                out_of_time(deadline)?;
+                out_of_time(self.deadline)?;
                 return Ok(Status::TimedOut);
             }
             match outcome {
@@ -1005,11 +1028,10 @@ impl Run {
     fn is_rejected_by_check(
         &self,
         workspace: &Workspace,
-        deadline: Instant,
         subject: &Subject,
         result: &mut MutantResult,
     ) -> Result<bool> {
-        let checked = self.check(workspace, subject, left(deadline), Stage::Check)?;
+        let checked = self.check(workspace, subject, left(self.deadline), Stage::Check)?;
         let Some((mut out, argv)) = checked else {
             return Ok(false);
         };

@@ -847,3 +847,91 @@ fn the_cache_falls_back_to_home_and_the_report_names_the_config() {
     assert!(lab.path(".cache/saboteur").is_dir());
     assert_eq!(report["config"]["sha256"].as_str().unwrap().len(), 64);
 }
+
+#[test]
+fn only_files_with_mutants_need_a_clean_run_and_a_broken_one_blocks() {
+    let lab = Lab::new();
+    let log = lab.path("tested");
+    for name in ["b", "c"] {
+        lab.write(&format!("src/{name}.sh"), "echo 1\n");
+    }
+    git(&lab.repo(), &["add", "-A"]);
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+    let script = format!(
+        "echo {{file}} >> {}; [ {{file}} != src/c.sh ] || exit 1; sh test.sh",
+        log.display()
+    );
+    let config = lab.config_with(
+        "[[\"sh\", \"test.sh\"]]",
+        &format!("[[\"sh\", \"-c\", \"{script}\"]]"),
+    );
+    // Files are tested in order of their path, so src/b.sh is proved first and src/c.sh would fail.
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(code, 0, "{report:#}");
+    assert!(!fs::read_to_string(&log).unwrap().contains("src/c.sh"));
+
+    lab.generator(&answer(&[
+        json!({"file": "src/c.sh", "search": "echo 1", "replace": "echo 2"}),
+    ]));
+    fs::remove_file(lab.path("plan.json")).unwrap();
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+    assert_eq!(report["mutants"], json!([]));
+
+    let mut command = lab.command("baseline");
+    command.arg("--config").arg(&config);
+    assert_eq!(lab.finish(command).0, 4);
+}
+
+#[test]
+fn clean_runs_have_their_own_limit_and_take_nothing_from_the_mutants() {
+    let lab = Lab::new();
+    lab.write("src/z.sh", "echo 1\n");
+    git(&lab.repo(), &["add", "-A"]);
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+    // Clean code is slow and mutants are fast.
+    let test = "grep -q -e 'echo 1' -e 'lt 3' {file} && sleep 2 || exit 1";
+    let slow = lab.config_with(
+        "[[\"sh\", \"test.sh\"]]",
+        &format!("[[\"sh\", \"-c\", \"{test}\"]]"),
+    );
+    let config = fs::read_to_string(&slow).unwrap();
+    let with = |limits: &str| {
+        fs::write(
+            &slow,
+            config.replace("[limits]", &format!("[limits]\n{limits}")),
+        )
+        .unwrap();
+        let _ = fs::remove_file(lab.path("plan.json"));
+        lab.check_with(&slow)
+    };
+    let edit = |to: &str| json!({"file": "src/z.sh", "search": "echo 1", "replace": to});
+    lab.generator(&answer(&[edit("echo 2"), edit("echo 3")]));
+    let (code, report) = with("total_secs = 2");
+    assert_eq!((code, &report["counts"]["killed"]), (0, &json!(2)));
+
+    // The second file does not fit in what the first one left.
+    let (code, report) = with("baseline_secs = 3");
+    assert_eq!(
+        (code, &report["failure"]["stage"], &report["mutants"]),
+        (4, &json!("baseline"), &json!([])),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_hanging_mutant_ends_with_the_total_time() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[mutant("[ \"$1\" -lt 3 ]", "sleep 60")]));
+    let config = lab.config_with(
+        "mutant_floor_secs = 2",
+        "mutant_floor_secs = 50\ntotal_secs = 2",
+    );
+    let started = Instant::now();
+    assert_eq!(lab.check_with(&config).0, 3);
+    assert!(started.elapsed().as_secs() < 30);
+}
