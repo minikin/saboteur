@@ -524,6 +524,21 @@ fn bad_input_exits_two_and_removes_the_old_report() {
 }
 
 #[test]
+fn an_empty_command_exits_two_before_anything_runs() {
+    let lab = Lab::new();
+    let config = lab.config_with("[\"sh\", \"-n\", \"{file}\"]", "[]");
+    let (code, message) = lab.check_with(&config);
+    assert_eq!(code, 2);
+    assert!(
+        message
+            .as_str()
+            .unwrap()
+            .contains("check has an empty command")
+    );
+    assert_eq!(lab.calls(), 0);
+}
+
+#[test]
 fn crlf_files_are_mutated_and_a_crashed_run_leaves_nothing_behind() {
     let lab = Lab::new();
     lab.write(".gitattributes", "*.sh -text\n");

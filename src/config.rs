@@ -220,8 +220,11 @@ impl Target {
                     .to_owned(),
             );
         }
-        if self.test.is_empty() || self.test.iter().any(Vec::is_empty) {
+        if self.test.is_empty() {
             return Err("test needs at least one command".to_owned());
+        }
+        if let Some((key, _)) = self.commands().find(|(_, command)| command.is_empty()) {
+            return Err(format!("{key} has an empty command"));
         }
         if self.check.is_some() != self.check_rejects.is_some() {
             return Err("check and check_rejects go together".to_owned());
@@ -244,6 +247,15 @@ impl Target {
             },
             _ => Ok(()),
         }
+    }
+
+    /// Every command with its config key.
+    fn commands(&self) -> impl Iterator<Item = (&'static str, &Vec<String>)> {
+        let setup = self.setup.iter().map(|s| ("setup.run", &s.run));
+        let check = self.check.iter().map(|c| ("check", c));
+        let normalize = self.normalize.iter().map(|c| ("normalize", c));
+        let test = self.test.iter().map(|c| ("test", c));
+        setup.chain(check).chain(normalize).chain(test)
     }
 
     /// The path relative to the target root, when this target covers it.
@@ -324,6 +336,32 @@ evidence = { format = "exit-code", killed = [1] }
             assert!(
                 matches!(Config::parse(&BASE.replace(from, to)), Err(Stop::Usage(_))),
                 "{to}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_command_is_refused_by_name() {
+        for (key, from, to) in [
+            (
+                "setup.run",
+                "root =",
+                "setup = [{ run = [\"s\"] }, { run = [] }]\nroot =",
+            ),
+            (
+                "check",
+                "root =",
+                "check = []\ncheck_rejects = \"x\"\nroot =",
+            ),
+            ("normalize", "root =", "normalize = []\nroot ="),
+            ("test", "[[\"t\"]]", "[[\"t\"], []]"),
+        ] {
+            let Err(Stop::Usage(message)) = Config::parse(&BASE.replace(from, to)) else {
+                panic!("{to} was accepted");
+            };
+            assert!(
+                message.contains(&format!("{key} has an empty command")),
+                "{message}"
             );
         }
     }

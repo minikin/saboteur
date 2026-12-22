@@ -9,3 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 First version: `saboteur baseline` and `saboteur check`, with example configs for Rust, TypeScript, Python and Go.
 Saboteur and cargo-crap are required checks on its own pull requests.
+
+### Fixed
+
+- An empty command in `setup`, `check` or `normalize` is now a config error with exit code 2. The run used to start and end in `BLOCKED`.
