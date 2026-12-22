@@ -12,4 +12,4 @@ Saboteur and cargo-crap are required checks on its own pull requests.
 
 ### Fixed
 
-- An empty command in `setup`, `check` or `normalize` is now a config error with exit code 2. The run used to start and end in `BLOCKED`.
+- An empty command in `setup`, `check` or `normalize` is now a config error with exit code 2. It used to be accepted, and a run that reached it ended in `BLOCKED`.

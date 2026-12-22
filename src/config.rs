@@ -331,6 +331,10 @@ evidence = { format = "exit-code", killed = [1] }
             ("name = \"a\"", "name = \"a\"\ntypo = 1"),
             ("name = \"a\"", "name = \"a\"\ncheck = [\"c\"]"),
             ("schema = 1", "schema = 1\nlimits = { min_killed = 0 }"),
+            (
+                "test = [[\"t\"]]",
+                "test = []\ncheck = [\"c\"]\ncheck_rejects = \"x\"",
+            ),
         ] {
             assert!(BASE.contains(from));
             assert!(
