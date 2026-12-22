@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "generator": "claude-sonnet-5-6",
+  "files": {
+    "src/config.rs": {
+      "key": "4771cf972c7841b2dc0065e2fa39cd3498d2913cd0a9551b93ace84381cf7686",
+      "mutants": [
+        {
+          "file": "src/config.rs",
+          "search": "if self.test.is_empty() {",
+          "replace": "if self.test.is_empty() && self.check.is_none() {",
+          "rationale": "A target with no test commands is accepted when it has a check command.",
+          "open": false
+        },
+        {
+          "file": "src/config.rs",
+          "search": "        setup.chain(check).chain(normalize).chain(test)",
+          "replace": "        check.chain(normalize).chain(test)",
+          "rationale": "Setup commands are left out, so an empty setup.run command is accepted.",
+          "open": false
+        },
+        {
+          "file": "src/config.rs",
+          "search": "        let normalize = self.normalize.iter().map(|c| (\"normalize\", c));",
+          "replace": "        let normalize = self.normalize.iter().take(0).map(|c| (\"normalize\", c));",
+          "rationale": "Normalize commands are never validated, so an empty one passes.",
+          "open": false
+        },
+        {
+          "file": "src/config.rs",
+          "search": "        let test = self.test.iter().map(|c| (\"test\", c));",
+          "replace": "        let test = self.test.iter().take(1).map(|c| (\"test\", c));",
+          "rationale": "Only the first test command is checked for emptiness.",
+          "open": false
+        },
+        {
+          "file": "src/config.rs",
+          "search": "        if let Some((key, _)) = self.commands().find(|(_, command)| command.is_empty()) {",
+          "replace": "        if let Some((key, _)) = self.commands().next().filter(|(_, command)| command.is_empty()) {",
+          "rationale": "Only the first configured command of the whole chain is inspected.",
+          "open": false
+        },
+        {
+          "file": "src/config.rs",
+          "search": "        let check = self.check.iter().map(|c| (\"check\", c));",
+          "replace": "        let check = self.check.iter().filter(|c| !c.is_empty()).map(|c| (\"check\", c));",
+          "rationale": "An empty check command is filtered out before validation and therefore accepted.",
+          "open": false
+        }
+      ]
+    }
+  }
+}
