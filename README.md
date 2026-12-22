@@ -10,15 +10,19 @@ Classic tools change code by fixed rules: `<` becomes `<=`, `+` becomes `-`, a f
 
 In [a study of 851 real Java bugs](https://arxiv.org/abs/2406.09843), LLM mutants matched 76.47% of the bugs and rule-based mutants 44.15%. A bug counts as matched when the tests that reveal it also fail on at least one mutant. The price is more broken mutants: 32.73 points more did not compile and 3.64 points more changed nothing. That is why saboteur checks every mutant before it counts.
 
-Here are both kinds on one change, 183 lines of saboteur's own production code, on the same 4-core machine:
+Here are both kinds on two changes, each on the same 4-core machine with a cold build. The first is [a refactoring of `fd`](https://github.com/sharkdp/fd/commit/238156248) with 195 changed lines. The second is 183 lines of saboteur itself.
 
-| | saboteur | cargo-mutants 27.1.0 |
-| --- | --- | --- |
-| Mutants | 6 | 62 |
-| Test gaps found | 2 | 1, which saboteur found too |
-| Time | 58 s, plus 7 s for the LLM | 2 min 27 s with 2 jobs |
+| Change | Tool | Mutants | Survivors | Real gaps | Time |
+| --- | --- | --- | --- | --- | --- |
+| fd | saboteur | 10 | 1 | 1 | 85 s, plus about 25 s for the LLM |
+| | cargo-mutants 27.1.0, changed lines | 43 | 2 | 0 | 112 to 137 s |
+| | cargo-mutants, whole changed files | 224 | 52 | not judged | 509 s |
+| saboteur | saboteur | 6 | 2 | 2 | 58 s, plus 7 s for the LLM |
+| | cargo-mutants, changed lines, 2 jobs | 62 | 3 | 1, which saboteur found too | 147 s |
 
-This is one run on one change, so read it as an example and not as a benchmark. The gap that only the LLM found needed two test files, one failing and one crashed. No single operator swap produces that bug.
+In fd the LLM made a check look at the first pattern only, and no test noticed. The two rule-based survivors skip a fast path and give the same result as before by our reading, so no test can kill them.
+
+These are two runs and not a benchmark. On a small change most of the time is the build, and the tools are about equal: 52 changed lines of fd took saboteur 71 s without the LLM and cargo-mutants 68 s, and both found nothing. Mutants from an LLM also differ from run to run. The gain is fewer mutants to read and bugs that no operator swap makes. `scripts/compare` in this repository runs both tools on a change of yours.
 
 ### Where the idea comes from
 
