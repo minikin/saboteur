@@ -8,6 +8,8 @@ pass_env = ["HOME", "PATH"]
 [[target]]
 name = "python"
 include = ["**/*.py"]
+# Only for `saboteur advise`.
+tests = ["tests/**/*.py"]
 env = { PYTHONDONTWRITEBYTECODE = "1", PYTHONPATH = "." }
 check = ["python3", "-m", "py_compile", "{file}"]
 check_rejects = "SyntaxError|IndentationError"

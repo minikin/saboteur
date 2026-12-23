@@ -94,6 +94,8 @@ pass_env = ["HOME", "PATH"]
 [[target]]
 name = "python"
 include = ["**/*.py"]
+# Only for `saboteur advise`.
+tests = ["tests/**/*.py"]
 env = { PYTHONDONTWRITEBYTECODE = "1", PYTHONPATH = "." }
 check = ["python3", "-m", "py_compile", "{file}"]
 check_rejects = "SyntaxError|IndentationError"
@@ -163,7 +165,7 @@ Expected: `Ready: the clean code builds and passes its tests`, exit code 0. `Not
 
 ## Step 5: check, with the LLM
 
-You need the person's yes now. Leave out `--config` when the base commit has `saboteur.toml`. If your shell has lost `$base` and `$work`, set them again to the same values.
+You need the person's yes now. Leave out `--config` when the base commit has `saboteur.toml`. If your shell lost `$base` and `$work`, set them again.
 
 ```sh
 saboteur check --base "$base" --head HEAD --config saboteur.toml --plan "$work/plan.json" --out "$work/report.json"
@@ -188,13 +190,21 @@ For each mutant in the report with status `survived`, `no_tests` or `timed_out`:
 2. Write a test for the correct behavior with that input. If the original code is wrong, that is a real bug: stop and tell the person.
 3. Run the project's tests, commit the test, and run the same `check` command again. Keep the plan file. Saboteur updates it, and the survivor is replayed until a test kills it.
 
-When the test is in the same file as the code, as is common in Rust, the next run also asks the LLM for new bugs, and new survivors can appear. Put the test in a separate file if the project allows it. If new survivors still appear after three rounds, stop and tell the person.
-
 A `timed_out` mutant makes a test hang. Add a test that fails fast on it and runs before the one that hangs.
 
 If no input shows a difference, the mutant changes nothing. The verdict stays `Survivors`. Give its `id` and your reason to the person, who can [dismiss it](https://github.com/minikin/saboteur/blob/main/docs/dismissals.md).
 
 To repeat the result in CI without an LLM, see [the CI page](https://github.com/minikin/saboteur/blob/main/docs/ci.md).
+
+## Optional: ask what the tests miss
+
+`saboteur advise` also shows the LLM the tests and asks for bugs that they miss. It never replaces `check`. It needs its own yes, because the test code goes to the LLM too. `tests` in the target names the files it may show.
+
+```sh
+saboteur advise --base "$base" --head HEAD --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
+```
+
+It prints `Gaps` with each missed bug, or `NoGapsFound`, both with exit code 0. Add tests for the gaps that matter and run it again. See [the advise page](https://github.com/minikin/saboteur/blob/main/docs/advise.md).
 
 ## A complete example
 
@@ -290,5 +300,5 @@ In plain words, give:
 1. The verdict, for example "The tests caught all 5 bugs that the LLM put into your change".
 2. Each survivor: the bug, and the test you added.
 3. What you changed or installed, and where the plan and the report are.
-4. What is not proved. A pass means that these few bugs were caught, not that the code is correct. Name ignored files and skipped steps.
+4. What is not proved. A pass means that these few bugs were caught, not that the code is correct. Name ignored files.
 5. What they still have to decide.
