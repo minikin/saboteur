@@ -1,10 +1,14 @@
 # Saboteur tests its own changes with this file: `just mutants`.
 schema = 1
 ignore = [
-  "**/*.md", "tests/**", "examples/**", "scripts/**", ".github/**", "mutants.json",
+  "**/*.md", "tests/**", "examples/**", "scripts/**", "fuzz/**", ".github/**", "mutants.json",
   "Cargo.toml", "Cargo.lock", "saboteur.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml",
-  "Justfile", "LICENSE", ".gitignore",
+  "Justfile", "LICENSE", "llms.txt", ".gitignore",
 ]
+
+# Every mutant that lives costs a full test run.
+[limits]
+total_secs = 3600
 
 [generator]
 # `env` finds the generator on PATH, so the file works on every machine.
