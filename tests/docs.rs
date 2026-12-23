@@ -200,6 +200,13 @@ fn a_guide_that_cannot_be_printed_is_an_error() {
 fn the_guide_is_short_and_repeats_the_example_files_exactly() {
     assert!(read(GUIDE).split_whitespace().count() < 2500);
     assert_eq!(block("toml", "schema"), read("examples/python.toml"));
+    // The Rust part leaves out some comments and what it shares with Python.
+    let rust: toml::Table = block("toml", "ignore").parse().unwrap();
+    let mut example: toml::Table = read("examples/rust.toml").parse().unwrap();
+    for shared in ["schema", "generator"] {
+        assert!(example.remove(shared).is_some(), "{shared}");
+    }
+    assert_eq!(rust, example);
     assert_eq!(
         block("sh", "#!/bin/sh\n# Generator"),
         read("examples/saboteur-claude")
@@ -217,10 +224,20 @@ fn the_example_in_the_guide_prints_what_the_guide_says() {
         .env("TMPDIR", dir.path())
         .output()
         .unwrap();
+    // Only the hash of the base and the folder of the report differ from run to run.
+    let folder = regex::escape(dir.path().to_str().unwrap());
+    let report = Regex::new(&format!(r"(?m)^Report: {folder}/[^/\n]+/report\.json$")).unwrap();
     let printed = String::from_utf8(out.stdout).unwrap();
+    let printed = report.replace_all(&printed, "Report: /tmp/demo/report.json");
+    let hash = Regex::new("--base [0-9a-f]{40}").unwrap();
+    let printed = hash.replace_all(&printed, "--base <hash>");
+    let survivor = blocks(&read("README.md"))
+        .into_iter()
+        .find(|(_, text)| text.starts_with("SURVIVORS:"));
+    assert!(printed.starts_with(&survivor.unwrap().1), "{printed}");
     assert_eq!(
         printed,
-        block("text", "Survivors:"),
+        block("text", "SURVIVORS:"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

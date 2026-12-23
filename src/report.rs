@@ -48,6 +48,9 @@ pub struct MutantResult {
     pub replace: String,
     pub rationale: String,
     pub failed_tests: Vec<String>,
+    /// The same test command failed and then passed on this mutant, so its failure proves nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub flaky: bool,
     pub check_ms: u64,
     pub test_ms: u64,
 }
@@ -65,9 +68,15 @@ impl MutantResult {
             replace: mutant.replace.clone(),
             rationale: mutant.rationale.clone(),
             failed_tests: Vec::new(),
+            flaky: false,
             check_ms: 0,
             test_ms: 0,
         }
+    }
+
+    /// A gap that nobody has dismissed.
+    pub fn is_open_gap(&self) -> bool {
+        self.status.is_gap() && self.dismissed.is_none()
     }
 }
 
@@ -130,6 +139,8 @@ pub struct Report {
     pub ignored: Vec<Ignored>,
     pub targets: Vec<TargetResult>,
     pub counts: Counts,
+    /// The clean tests passed again after the last kill. `check` skips that run when a mutant survived.
+    pub kills_confirmed: bool,
     pub mutants: Vec<MutantResult>,
     pub timing_ms: Timing,
 }
@@ -167,18 +178,49 @@ pub fn read_dismissals(path: &Path) -> Result<Dismissals> {
     Ok(file.dismissals)
 }
 
+/// Find out before the work starts whether `--out` can take a report. A typing error must not cost the user a file.
+pub fn prepare_out(path: &Path) -> std::result::Result<(), String> {
+    #[derive(Deserialize)]
+    struct Old {
+        tool: String,
+    }
+    let shown = path.display();
+    if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        return Err(format!("--out {shown} names a folder"));
+    }
+    tempfile_beside(path).map_err(|e| format!("cannot write --out {shown}: {e}"))?;
+    let is_ours = match std::fs::symlink_metadata(path) {
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Ok(found) if !found.is_file() => false,
+        Ok(_) => std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Old>(&bytes).ok())
+            .is_some_and(|old| old.tool.starts_with("saboteur ")),
+    };
+    if !is_ours {
+        return Err(format!(
+            "--out {shown} exists and is not a saboteur report, choose another path"
+        ));
+    }
+    Ok(())
+}
+
+fn tempfile_beside(path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    tempfile::NamedTempFile::new_in(dir)
+}
+
 /// Write through a temporary file, so a reader never sees half a document.
 pub fn write_json(
     path: &Path,
     value: &impl Serialize,
 ) -> Result<()> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
     let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(dir)?;
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        let mut file = tempfile_beside(path)?;
         serde_json::to_writer_pretty(&mut file, value)?;
         file.write_all(b"\n")?;
         file.persist(path)?;

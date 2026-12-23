@@ -25,17 +25,24 @@ No test suite catches everything, so an LLM that sees the tests can nearly alway
 2. Commit your change and run:
 
    ```sh
-   saboteur advise --base main --head HEAD --out advice.json --plan advice-plan.json
+   work=/tmp/saboteur-$(basename "$PWD")
+   saboteur advise --base main --head HEAD --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
    ```
+
+   Leave out `--config` once the base commit has `saboteur.toml`. Keep both files outside the repository, because a committed copy blocks the next run.
 
 3. Read the gaps. Each one names the line, says what goes wrong, and shows the edit that no test noticed:
 
    ```text
-   Gaps: the tests missed 1 of 5 mutant(s)
+   GAPS: the tests missed 1 of 5 mutant(s)
 
-   src/limit.rs:12: A request exactly at the limit is accepted.
+   src/limit.rs:12: survived
+     A request exactly at the limit is accepted.
      - if used < limit {
      + if used <= limit {
+
+   Next: add tests for the gaps that matter
+   Report: /tmp/saboteur-shop/advice.json
    ```
 
 4. Add a test for each gap that matters, commit, and run the same command again. It replays the same bugs without an LLM call, so you see which gaps are closed.
@@ -49,10 +56,12 @@ Delete the plan file to get new ideas.
 | 0 | `GAPS` | The tests missed at least one bug |
 | 0 | `NO_GAPS_FOUND` | The tests caught all bugs of this run. It does not prove that they are complete |
 | 0 | `NOT_APPLICABLE` | No production code changed what runs |
-| 2 | | Bad arguments or config. There is no report |
+| 2 | | Bad arguments, config or plan file, or base and head are the same commit. There is no report |
 | 4 | `BLOCKED` | The run proves nothing. `failure` in the report says why |
 
 Not every gap needs a test. Some bugs do not matter to anyone, and some edits change nothing a user can see.
+
+A mutant counts as caught after one failed test run, while `check` needs two. So a flaky test can hide a gap here. The clean tests always run once more after the last caught mutant, and a failure there is `BLOCKED`.
 
 ## What the LLM gets
 

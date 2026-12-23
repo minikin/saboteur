@@ -1,6 +1,6 @@
 schema = 1
 # go.mod can hold dependencies and build settings. A change there is not tested.
-ignore = ["**/*_test.go", "go.mod", "go.sum", "saboteur.toml", "**/*.md"]
+ignore = ["**/*_test.go", "go.mod", "go.sum", "saboteur.toml", ".gitignore", "**/*.md"]
 
 [generator]
 command = ["/usr/bin/env", "saboteur-claude"]

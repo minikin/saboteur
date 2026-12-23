@@ -142,6 +142,32 @@ impl Repo {
             .map_err(|_| Stop::Usage(format!("{rev:?} is not a commit in this repository")))
     }
 
+    /// Files with changes that are not in `head`, when `head` is what is checked out. It is only for a warning, so a
+    /// failure here is no reason to stop. `git diff` would write the index of the user's repository.
+    pub fn uncommitted(
+        &self,
+        head: &str,
+    ) -> Vec<String> {
+        if self.commit("HEAD").ok().as_deref() != Some(head) {
+            return Vec::new();
+        }
+        let changed = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=normal",
+            "--no-renames",
+            "--ignore-submodules=dirty",
+        ];
+        let names = self.git(&changed).unwrap_or_default();
+        String::from_utf8_lossy(&names)
+            .split_terminator('\0')
+            // Two letters for the state and a space.
+            .filter_map(|entry| entry.get(3..).map(str::to_owned))
+            .collect()
+    }
+
     /// The number of commits between the two. A base that is not an ancestor would mix in changes made by others.
     pub fn distance(
         &self,
@@ -246,6 +272,8 @@ impl Repo {
         let dir = cache.join(&sha256(&[common.as_bytes()])[..16]);
         let io = |e| internal("cache folder", e);
         fs::create_dir_all(&dir).map_err(io)?;
+        // Test runners print real paths, and on macOS the folder for temporary files is behind a link.
+        let dir = fs::canonicalize(dir).map_err(io)?;
         let lock = File::create(dir.join("lock")).map_err(io)?;
         self.acquire(&lock, wait)?;
         Ok(Home {

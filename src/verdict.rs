@@ -21,6 +21,20 @@ pub enum Verdict {
 }
 
 impl Verdict {
+    /// The same word as in the report.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::NotApplicable => "NOT_APPLICABLE",
+            Self::Ready => "READY",
+            Self::Gaps => "GAPS",
+            Self::NoGapsFound => "NO_GAPS_FOUND",
+            Self::Survivors => "SURVIVORS",
+            Self::Timeout => "TIMEOUT",
+            Self::Blocked => "BLOCKED",
+        }
+    }
+
     pub fn exit_code(self) -> u8 {
         match self {
             Self::Pass | Self::NotApplicable | Self::Ready | Self::Gaps | Self::NoGapsFound => 0,

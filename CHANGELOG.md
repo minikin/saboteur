@@ -16,3 +16,12 @@ Saboteur and cargo-crap are required checks on its own pull requests.
 - `--jobs` tests several mutants at once, each in its own clone. The default is 1.
 - Up to four calls to the generator run at the same time when a change needs more than one.
 - `saboteur guide` prints a guide for coding agents that matches the installed version and needs no network.
+- A kill in `check` needs two failures of the same test command. A failure that does not repeat gives `flaky: true` in the report and does not count.
+- `check` skips the last clean run when a mutant survived. `kills_confirmed` in the report says whether that run happened.
+- The terminal shows each open bug with its place and edit, the output of a command that blocked the run, and the next step. Verdicts are spelled as in the report, such as `SURVIVORS`.
+- A `PASS` prints the number of dismissed mutants, and the changed files without a killed mutant.
+- Uncommitted files give a warning.
+- Equal `--base` and `--head` are an error with exit code 2.
+- `--out` refuses an existing file that is not a saboteur report.
+- When one LLM call fails, the answers for other files stay in the plan.
+- The Rust example builds each mutant once, for the check and for both test commands.

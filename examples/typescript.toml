@@ -2,7 +2,7 @@ schema = 1
 # package.json can hold entry points and dependencies. A change there is not tested.
 ignore = [
   "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/__tests__/**",
-  "package.json", "package-lock.json", "tsconfig.json", "saboteur.toml", "**/*.md",
+  "package.json", "package-lock.json", "tsconfig.json", "saboteur.toml", ".gitignore", "**/*.md",
 ]
 
 [generator]

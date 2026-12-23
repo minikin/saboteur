@@ -13,6 +13,7 @@ mod repo;
 mod report;
 mod rust_lang;
 mod stop;
+mod summary;
 mod verdict;
 mod worker;
 
@@ -28,7 +29,7 @@ use crate::engine::{Inputs, Run};
 use crate::exec::Interrupt;
 use crate::plan::Kind;
 use crate::repo::{Repo, sha256};
-use crate::report::{ConfigInfo, Report, read_dismissals, write_json};
+use crate::report::{ConfigInfo, Report, prepare_out, read_dismissals, write_json};
 use crate::stop::{Result, Stop};
 use crate::verdict::Verdict;
 
@@ -54,7 +55,8 @@ enum Command {
         /// Mutants to reuse. Created or updated by the run
         #[arg(long)]
         plan: PathBuf,
-        /// Mutants, or a whole diff, that a reviewer marked as having nothing to test
+        /// What a reviewer marked as having nothing to test, by the id of a mutant or the `diff_id` from the report:
+        /// {"schema": 1, "dismissals": {"<id>": {"reason": "...", "by": "..."}}}
         #[arg(long)]
         dismissals: Option<PathBuf>,
     },
@@ -112,6 +114,10 @@ fn main() -> ExitCode {
         eprintln!("error: --out names a file that saboteur reads, give the report its own file");
         return ExitCode::from(2);
     }
+    if let Err(why) = prepare_out(&out) {
+        eprintln!("error: {why}");
+        return ExitCode::from(2);
+    }
     // A crash must not leave an older verdict behind.
     if let Err(error) = std::fs::remove_file(&out)
         && error.kind() != std::io::ErrorKind::NotFound
@@ -119,18 +125,14 @@ fn main() -> ExitCode {
         eprintln!("error: cannot replace {}: {error}", out.display());
         return ExitCode::from(Verdict::Blocked.exit_code());
     }
-    match run(common, plan, dismissals.as_deref())
-        .and_then(|report| write_json(&out, &report).map(|()| report))
-    {
-        Ok(report) => {
-            let mut text = format!("{:?}: {}\n", report.verdict, report.reason);
-            if report.verdict == Verdict::Gaps {
-                text.push_str(&gaps(&report));
-            }
-            // The report is written, so a reader that went away changes nothing.
-            let _ = print(&text);
-            ExitCode::from(report.verdict.exit_code())
-        },
+    let result = run(common, plan, dismissals.as_deref()).and_then(|report| {
+        // Before the file, because the mutants are paid for and the disk can be full. A reader that went away changes
+        // nothing.
+        let _ = print(&summary::write(&report, &out));
+        write_json(&out, &report).map(|()| report.verdict)
+    });
+    match result {
+        Ok(verdict) => ExitCode::from(verdict.exit_code()),
         Err(Stop::Usage(message)) => {
             eprintln!("error: {message}");
             ExitCode::from(2)
@@ -146,20 +148,17 @@ fn is_same(
     one: &Path,
     other: &Path,
 ) -> bool {
-    let full = |path: &Path| path.canonicalize().or_else(|_| std::path::absolute(path));
-    matches!((full(one), full(other)), (Ok(a), Ok(b)) if a == b)
+    full(one) == full(other)
 }
 
-fn gaps(report: &Report) -> String {
-    let mut out = String::new();
-    for gap in report.mutants.iter().filter(|m| m.status.is_gap()) {
-        let line = gap.line.unwrap_or_default();
-        out.push_str(&format!("\n{}:{line}: {}\n", gap.file, gap.rationale));
-        for (sign, text) in [("-", &gap.search), ("+", &gap.replace)] {
-            out.extend(text.lines().map(|line| format!("  {sign} {line}\n")));
-        }
+/// The real path, also of a file that does not exist yet.
+fn full(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    match (path.canonicalize(), path.parent(), path.file_name()) {
+        (Ok(real), ..) => real,
+        (_, Some(folder), Some(name)) => full(folder).join(name),
+        _ => path,
     }
-    out
 }
 
 /// A reader such as `head` closes the pipe when it has enough, and that is not an error.
@@ -191,7 +190,22 @@ fn run(
     let repo = Repo::open(&common.repo, interrupt.clone())?;
     let base = repo.commit(&common.base)?;
     let head = repo.commit(&common.head)?;
+    if base == head {
+        let why = "base and head are the same commit, so nothing would be tested. Commit the change first, or pass an \
+                   earlier commit as --base, such as HEAD~1";
+        return Err(Stop::Usage(why.to_owned()));
+    }
     let commits = repo.distance(&base, &head)?;
+    let mut uncommitted = repo.uncommitted(&head);
+    if let Some(config) = &common.config {
+        // This one is used as it is.
+        let config = full(config);
+        uncommitted.retain(|path| !config.ends_with(path));
+    }
+    if !uncommitted.is_empty() {
+        let files = summary::list(uncommitted.iter().map(String::as_str));
+        eprintln!("warning: uncommitted changes are not tested: {files}");
+    }
     let (config, config_info) = read_config(&repo, &base, common.config.as_deref())?;
     let cache = common.cache_dir.map_or_else(default_cache, Ok)?;
     let inputs = Inputs {

@@ -14,7 +14,8 @@ use crate::worker::{left, out_of_time};
 const CALLS_AT_ONCE: usize = 4;
 
 pub struct Answers {
-    pub responses: Vec<Response>,
+    /// Each with the number of its request. A failed call does not take the paid answers of the others with it.
+    pub responses: Vec<(usize, Response)>,
     pub calls: usize,
     pub outcome: Result<()>,
 }
@@ -28,10 +29,12 @@ pub fn call_all(
 ) -> Answers {
     let calls = AtomicUsize::new(0);
     let group = interrupt.group();
-    let (responses, outcome) = spread(requests, CALLS_AT_ONCE, &group, |request| {
+    let numbered: Vec<_> = requests.iter().enumerate().collect();
+    let (responses, outcome) = spread(&numbered, CALLS_AT_ONCE, &group, |&(number, request)| {
         out_of_time(deadline)?;
         calls.fetch_add(1, Ordering::Relaxed);
-        call(generator, request, left(deadline), &group)
+        let answer = call(generator, request, left(deadline), &group)?;
+        Ok((number, answer))
     });
     Answers {
         responses,
@@ -68,4 +71,26 @@ fn call(
         "the generator failed".to_owned()
     };
     Err(out.failure(Stage::Generator, &why, argv)?.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_that_never_started_is_not_counted() {
+        let generator = Generator {
+            command: vec!["true".to_owned()],
+            pass_env: Vec::new(),
+            timeout_secs: 1,
+        };
+        let answers = call_all(
+            &generator,
+            &[Vec::new()],
+            Instant::now(),
+            &Interrupt::default(),
+        );
+        assert_eq!(answers.calls, 0);
+        assert!(answers.outcome.is_err());
+    }
 }

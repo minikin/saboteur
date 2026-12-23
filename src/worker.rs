@@ -57,6 +57,9 @@ impl Clock {
 
 type Key = (usize, Vec<String>);
 
+/// What a test command said, its output, and the command itself.
+type TestRun = (Outcome, Output, Vec<String>);
+
 pub struct Worker {
     config: Arc<Config>,
     interrupt: Interrupt,
@@ -215,16 +218,33 @@ impl Worker {
         let limit = Duration::from_secs(self.config.limits.baseline_secs);
         let mut done = BTreeSet::new();
         for subject in killed {
+            self.confirm_check(subject, limit, &mut done)?;
             for template in &self.config.targets[subject.target].test {
                 let Some(argv) = self.render(subject, template, None)? else {
                     continue;
                 };
                 if done.insert((subject.target, argv)) {
-                    let why = "the clean check fails after the run";
-                    self.clean_check(subject, limit, Stage::Check, why)?;
                     self.clean_test(subject, template, limit)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn confirm_check(
+        &self,
+        subject: &Subject,
+        limit: Duration,
+        done: &mut BTreeSet<Key>,
+    ) -> Result<()> {
+        let Some(template) = &self.config.targets[subject.target].check else {
+            return Ok(());
+        };
+        if let Some(argv) = self.render(subject, template, None)?
+            && done.insert((subject.target, argv))
+        {
+            let why = "the clean check fails after the run";
+            self.clean_check(subject, limit, Stage::Check, why)?;
         }
         Ok(())
     }
@@ -250,6 +270,7 @@ impl Worker {
         &mut self,
         subject: &Subject,
         text: &str,
+        twice: bool,
         result: &mut MutantResult,
     ) -> Result<()> {
         self.prove(subject)?;
@@ -260,7 +281,7 @@ impl Worker {
             self.workspace.keep_file(&subject.path, &self.interrupt)
         };
         write(text)?;
-        result.status = self.judge(subject, result)?;
+        result.status = self.judge(subject, twice, result)?;
         write(&subject.head_text)
     }
 
@@ -448,7 +469,7 @@ impl Worker {
         template: &[String],
         limit: Duration,
         stage: Stage,
-    ) -> Result<Option<(Outcome, Output, Vec<String>)>> {
+    ) -> Result<Option<TestRun>> {
         let target = &self.config.targets[subject.target];
         let dir = tempfile::tempdir().map_err(|e| internal("temporary folder", e))?;
         let report = dir.path().join("report.json");
@@ -536,32 +557,60 @@ impl Worker {
         (clean * 3).max(Duration::from_secs(self.config.limits.mutant_floor_secs))
     }
 
+    /// With `twice`, a failure counts only when the same command fails again. One can be a flaky test, and then the second
+    /// run decides: a mutant that passes the tests once got past them.
+    fn test_mutant(
+        &self,
+        subject: &Subject,
+        template: &[String],
+        twice: bool,
+        result: &mut MutantResult,
+    ) -> Result<Option<TestRun>> {
+        let Some(key) = self.render(subject, template, None)? else {
+            return Ok(None);
+        };
+        let clean = self.tests.get(&(subject.target, key));
+        let clean = clean.copied().unwrap_or_default();
+        let mut run = || {
+            let limit = self.test_limit(clean).min(left(self.clock.deadline));
+            let run = self.run_test(subject, template, limit, Stage::Test)?;
+            result.test_ms += run.as_ref().map_or(0, |(_, out, _)| millis(out.elapsed));
+            Ok::<_, Stop>(run)
+        };
+        let mut last = run()?;
+        let first = verdict_on_mutant(last.as_ref());
+        if !twice || first.is_none() {
+            return Ok(last);
+        }
+        last = run()?;
+        let second = verdict_on_mutant(last.as_ref());
+        result.flaky |= second != first;
+        if let Some((outcome, ..)) = &mut last
+            && second.is_some()
+            && second != first
+        {
+            *outcome = Outcome::Unclear("the tests failed in one run and broke in the other");
+        }
+        Ok(last)
+    }
+
     fn judge(
         &self,
         subject: &Subject,
+        twice: bool,
         result: &mut MutantResult,
     ) -> Result<Status> {
         let target = &self.config.targets[subject.target];
-        if self.is_rejected_by_check(subject, result)? {
+        if self.fails_check(subject, twice, result)? {
             return Ok(Status::CheckFailed);
         }
         let mut status = Status::NoTests;
         for template in &target.test {
-            let Some(key) = self.render(subject, template, None)? else {
-                continue;
-            };
-            let clean = self
-                .tests
-                .get(&(subject.target, key))
-                .copied()
-                .unwrap_or_default();
-            let limit = self.test_limit(clean).min(left(self.clock.deadline));
             let Some((outcome, mut out, argv)) =
-                self.run_test(subject, template, limit, Stage::Test)?
+                self.test_mutant(subject, template, twice, result)?
             else {
                 continue;
             };
-            result.test_ms += millis(out.elapsed);
             if out.timed_out {
                 out_of_time(self.clock.deadline)?;
                 return Ok(Status::TimedOut);
@@ -584,6 +633,20 @@ impl Worker {
         Ok(status)
     }
 
+    fn fails_check(
+        &self,
+        subject: &Subject,
+        twice: bool,
+        result: &mut MutantResult,
+    ) -> Result<bool> {
+        if !self.is_rejected_by_check(subject, result)? {
+            return Ok(false);
+        }
+        let again = !twice || self.is_rejected_by_check(subject, result)?;
+        result.flaky |= !again;
+        Ok(again)
+    }
+
     fn is_rejected_by_check(
         &self,
         subject: &Subject,
@@ -593,7 +656,7 @@ impl Worker {
         let Some((mut out, argv)) = checked else {
             return Ok(false);
         };
-        result.check_ms = millis(out.elapsed);
+        result.check_ms += millis(out.elapsed);
         if out.timed_out {
             let why = "the total time ran out in a check";
             return Err(out.failure(Stage::Budget, why, &argv)?.into());
@@ -608,6 +671,17 @@ impl Worker {
         }
         let why = "the check failed for a reason other than the mutant";
         Err(out.failure(Stage::Check, why, &argv)?.into())
+    }
+}
+
+/// What a run says against the mutant: `Killed`, `CheckFailed` or nothing. Both need a second run, because either can
+/// take a survivor out of sight.
+fn verdict_on_mutant(run: Option<&TestRun>) -> Option<Status> {
+    match run {
+        Some((_, out, _)) if out.timed_out => None,
+        Some((Outcome::Failed(_), ..)) => Some(Status::Killed),
+        Some((Outcome::Crashed(_), ..)) => Some(Status::CheckFailed),
+        _ => None,
     }
 }
 

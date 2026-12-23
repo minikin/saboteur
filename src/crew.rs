@@ -1,7 +1,7 @@
 //! The workers of one run. Each has its own clone, and they share nothing they could break for each other.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
@@ -13,6 +13,8 @@ use crate::worker::{Subject, Worker};
 
 /// A mutant that is worth a test run.
 pub struct Task {
+    /// A reviewer accepted it, so it does not stop the run from passing.
+    pub dismissed: bool,
     pub subject: usize,
     pub text: String,
     pub result: MutantResult,
@@ -23,6 +25,8 @@ pub struct Crew {
     /// Shared by the workers, so the first failure stops the others.
     pub interrupt: Interrupt,
     proved_together: bool,
+    /// One failed test run is enough for a kill, because the run cannot pass any more.
+    one_failure_is_enough: AtomicBool,
 }
 
 /// Keeps the first error. Later ones are only echoes of the cancellation.
@@ -127,11 +131,13 @@ impl Crew {
     pub fn new(
         first: Worker,
         interrupt: Interrupt,
+        is_advice: bool,
     ) -> Self {
         Self {
             workers: vec![first],
             interrupt,
             proved_together: false,
+            one_failure_is_enough: AtomicBool::new(is_advice),
         }
     }
 
@@ -168,11 +174,16 @@ impl Crew {
             return (Vec::new(), Err(stop));
         }
         let order: Vec<usize> = (0..tasks.len()).collect();
+        let once = &self.one_failure_is_enough;
         let (finished, outcome) =
             hand_out(&mut self.workers, &order, &self.interrupt, |worker, &at| {
                 let task = &tasks[at];
                 let mut result = task.result.clone();
-                worker.test(&subjects[task.subject], &task.text, &mut result)?;
+                let twice = !once.load(Ordering::Relaxed);
+                worker.test(&subjects[task.subject], &task.text, twice, &mut result)?;
+                if result.status.is_gap() && !task.dismissed {
+                    once.store(true, Ordering::Relaxed);
+                }
                 Ok((at, result))
             });
         let mut results = vec![None; tasks.len()];
@@ -239,6 +250,20 @@ mod tests {
         let (done, outcome) = spread(&[1, 2], 1, &interrupt, work);
         assert_eq!(done, [1]);
         assert!(matches!(outcome, Err(Stop::Failed(f)) if f.stage == Stage::Interrupted));
+    }
+
+    #[test]
+    fn results_keep_the_order_of_the_items() {
+        let second_is_done = AtomicBool::new(false);
+        let work = |&item: &u8| {
+            while item == 1 && !second_is_done.load(Ordering::Relaxed) {
+                thread::yield_now();
+            }
+            second_is_done.fetch_or(item == 2, Ordering::Relaxed);
+            Ok(item)
+        };
+        let (done, _) = spread(&[1, 2], 2, &Interrupt::default(), work);
+        assert_eq!(done, [1, 2]);
     }
 
     #[test]

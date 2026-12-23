@@ -53,6 +53,8 @@ pub struct Run {
     test_files: Vec<TestFile>,
     tests_shown: Option<TestsShown>,
     timing: Timing,
+    /// The clean tests still passed after the last kill, so every kill counts.
+    kills_confirmed: bool,
 }
 
 /// A generator request that is ready to be sent.
@@ -80,6 +82,7 @@ impl Run {
             test_files: Vec::new(),
             tests_shown: None,
             timing: Timing::default(),
+            kills_confirmed: false,
         }
     }
 
@@ -133,7 +136,7 @@ impl Run {
         self.timing.baseline = millis(self.started.elapsed());
         first.clock.baseline_left = left(deadline);
         let result = self.prove_baseline(&mut first);
-        let mut crew = Crew::new(first, interrupt);
+        let mut crew = Crew::new(first, interrupt, self.is_advice());
         let result = result.and_then(|()| match &inputs.plan {
             Some((_, path)) => self.work(&mut crew, &home, path),
             None if inputs.jobs > 1 => self.prove_side_by_side(&mut crew, &home),
@@ -189,18 +192,17 @@ impl Run {
         crew.workers[0].clock.deadline =
             Instant::now() + Duration::from_secs(self.inputs.config.limits.total_secs);
         let before = self.plan.clone();
+        // An error here leaves the plan as it was, so there is nothing to save.
+        self.follow_renames()?;
         let result = self.mutate(crew, home, plan_path);
-        // Without an answer for every file, the old mutants are better than none.
-        let is_new = |s: &Subject| {
-            self.plan
-                .files
-                .get(&s.path)
-                .is_some_and(|f| f.key.is_empty())
-        };
-        if self.subjects.iter().any(is_new) {
-            self.plan = before;
-        }
+        // First, because it removes what does not fit the code of this run, and the old entries belong to other code.
         self.mark_open();
+        if self.plan.files.values().any(|file| file.key.is_empty()) {
+            // Files with an answer keep it, because it is paid for. For the others the old mutants are better than none.
+            let new = std::mem::replace(&mut self.plan.files, before.files);
+            let answered = new.into_iter().filter(|(_, file)| !file.key.is_empty());
+            self.plan.files.extend(answered);
+        }
         crate::report::write_json(plan_path, &self.plan)?;
         result
     }
@@ -219,18 +221,25 @@ impl Run {
         if !self.is_advice() {
             self.top_up(crew)?;
         }
-        let killed: BTreeSet<&str> = self
+        // A broken environment can also look like a mutant that does not build.
+        let judged: BTreeSet<&str> = self
             .mutants
             .iter()
-            .filter(|m| m.status == Status::Killed)
+            .filter(|m| matches!(m.status, Status::Killed | Status::CheckFailed))
             .map(|m| m.file.as_str())
             .collect();
-        let killed: Vec<&Subject> = self
+        let judged: Vec<&Subject> = self
             .subjects
             .iter()
-            .filter(|s| killed.contains(s.path.as_str()))
+            .filter(|s| judged.contains(s.path.as_str()))
             .collect();
-        crew.confirm(&killed)
+        // Nothing can turn this verdict green, and the kills are tested again once the survivor is caught.
+        if !self.is_advice() && self.mutants.iter().any(MutantResult::is_open_gap) {
+            return Ok(());
+        }
+        crew.confirm(&judged)?;
+        self.kills_confirmed = self.mutants.iter().any(|m| m.status == Status::Killed);
+        Ok(())
     }
 
     fn planned(&self) -> Vec<Mutant> {
@@ -540,7 +549,6 @@ impl Run {
 
     /// Reuse what still fits. Returns the files that need new mutants, and the requests for them.
     fn open_requests(&mut self) -> Result<(Vec<usize>, Vec<Request>)> {
-        self.follow_renames()?;
         let mut missing = Vec::new();
         for (index, subject) in self.subjects.iter().enumerate() {
             let key = self.plan_key(subject);
@@ -598,41 +606,65 @@ impl Run {
 
     /// The survivors of a renamed file move with its code. When it fits several new files, each of them gets a copy.
     fn follow_renames(&mut self) -> Result<()> {
-        let added: Vec<&Subject> = self
-            .subjects
-            .iter()
-            .filter(|s| s.base_text.is_none())
-            .collect();
-        if added.is_empty() || self.plan.files.is_empty() {
+        if self.plan.files.is_empty() {
             return Ok(());
         }
+        let any_added = self.subjects.iter().any(|s| s.base_text.is_none());
         let at_head = self.inputs.repo.files(&self.inputs.head)?;
         let at_head: BTreeSet<String> = at_head.into_iter().collect();
         let old = std::mem::take(&mut self.plan.files);
-        let (kept, gone) = old
+        let (kept, gone): (BTreeMap<_, _>, BTreeMap<_, _>) = old
             .into_iter()
             .partition(|(path, _)| at_head.contains(path));
         self.plan.files = kept;
-        let gone: BTreeMap<String, SavedFile> = gone;
-        for saved in gone
-            .into_values()
-            .flat_map(|f| f.mutants)
-            .filter(|m| m.open)
-        {
-            let fits = |s: &&&Subject| plan::apply(&saved.mutant, &s.head_text, &s.hidden).is_ok();
-            let places: Vec<&&Subject> = added.iter().filter(fits).collect();
-            if places.is_empty() {
-                self.plan_info.outdated_survivors.push(saved.mutant.clone());
+        for (path, file) in gone {
+            let mut waiting = Vec::new();
+            for saved in file.mutants.into_iter().filter(|m| m.open) {
+                if self.move_survivor(&saved) {
+                    continue;
+                }
+                if any_added {
+                    self.plan_info.outdated_survivors.push(saved.mutant);
+                } else {
+                    waiting.push(saved);
+                }
             }
-            for subject in places {
-                let mut copy = saved.clone();
-                copy.mutant.file.clone_from(&subject.path);
-                let file = self.plan.files.entry(subject.path.clone()).or_default();
-                file.key.clear();
-                file.mutants.push(copy);
+            if !waiting.is_empty() {
+                let file = SavedFile {
+                    key: file.key,
+                    mutants: waiting,
+                };
+                self.plan.files.insert(path, file);
             }
         }
         Ok(())
+    }
+
+    /// Give it to every changed file that it fits. The code can also have moved into a file that was there before.
+    fn move_survivor(
+        &mut self,
+        saved: &SavedMutant,
+    ) -> bool {
+        let mut moved = false;
+        for subject in self.subjects.iter() {
+            if plan::apply(&saved.mutant, &subject.head_text, &subject.hidden).is_err() {
+                continue;
+            }
+            moved = true;
+            let file = self.plan.files.entry(subject.path.clone()).or_default();
+            let known = file
+                .mutants
+                .iter_mut()
+                .find(|m| m.mutant.is_same_edit(&saved.mutant));
+            if let Some(known) = known {
+                known.open = true;
+            } else {
+                let mut copy = saved.clone();
+                copy.mutant.file.clone_from(&subject.path);
+                file.mutants.push(copy);
+            }
+        }
+        moved
     }
 
     fn ask(
@@ -641,16 +673,27 @@ impl Run {
         missing: &[usize],
         deadline: Instant,
     ) -> Result<()> {
-        for mutant in self.generate(requests, deadline)? {
+        let (mutants, answered, outcome) = self.generate(requests, deadline)?;
+        for mutant in mutants {
             self.remember(mutant);
         }
-        for &index in missing {
-            let key = self.plan_key(&self.subjects[index]);
-            if let Some(file) = self.plan.files.get_mut(&self.subjects[index].path) {
+        // A file is done when every request with a part of it has an answer.
+        let unanswered: BTreeSet<&str> = requests
+            .iter()
+            .enumerate()
+            .filter(|(number, _)| !answered.contains(number))
+            .flat_map(|(_, request)| request.batch.iter().map(|part| part.file.as_str()))
+            .collect();
+        for subject in missing.iter().map(|&index| &self.subjects[index]) {
+            if unanswered.contains(subject.path.as_str()) {
+                continue;
+            }
+            let key = self.plan_key(subject);
+            if let Some(file) = self.plan.files.get_mut(&subject.path) {
                 file.key = key;
             }
         }
-        Ok(())
+        outcome
     }
 
     fn remember(
@@ -658,10 +701,7 @@ impl Run {
         mutant: Mutant,
     ) {
         if let Some(file) = self.plan.files.get_mut(&mutant.file)
-            && !file
-                .mutants
-                .iter()
-                .any(|m| m.mutant.search == mutant.search && m.mutant.replace == mutant.replace)
+            && !file.mutants.iter().any(|m| m.mutant.is_same_edit(&mutant))
         {
             file.mutants.push(SavedMutant {
                 mutant,
@@ -694,13 +734,14 @@ impl Run {
         Ok(plan::batches(all, cap))
     }
 
+    /// The mutants, the numbers of the requests that got an answer, and the first failure.
     fn generate(
         &mut self,
         requests: &[Request],
         deadline: Instant,
-    ) -> Result<Vec<Mutant>> {
+    ) -> Result<(Vec<Mutant>, BTreeSet<usize>, Result<()>)> {
         if requests.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), BTreeSet::new(), Ok(())));
         }
         let started = Instant::now();
         let bodies = requests
@@ -712,9 +753,10 @@ impl Run {
             generator::call_all(&config.generator, &bodies, deadline, &self.inputs.interrupt);
         self.plan_info.calls += answers.calls;
         self.timing.generator += millis(started.elapsed());
-        answers.outcome?;
         let mut mutants = Vec::new();
-        for answer in answers.responses {
+        let mut answered = BTreeSet::new();
+        for (number, answer) in answers.responses {
+            answered.insert(number);
             self.plan.generator = answer.generator;
             mutants.extend(
                 answer
@@ -723,7 +765,7 @@ impl Run {
                     .take(config.limits.mutants_per_call),
             );
         }
-        Ok(mutants)
+        Ok((mutants, answered, answers.outcome))
     }
 
     fn write_request(
@@ -796,7 +838,9 @@ impl Run {
                     break;
                 }
                 let deadline = crew.workers[0].clock.deadline;
-                let mutants = self.generate(&[Request { target, batch }], deadline)?;
+                let (mutants, _, outcome) =
+                    self.generate(&[Request { target, batch }], deadline)?;
+                outcome?;
                 for mutant in &mutants {
                     self.remember(mutant.clone());
                 }
@@ -847,6 +891,7 @@ impl Run {
                 Ok(Ok((subject, text))) => {
                     results.push(None);
                     tasks.push(Task {
+                        dismissed: self.inputs.dismissals.contains_key(&result.id),
                         subject,
                         text,
                         result,
@@ -907,7 +952,7 @@ impl Run {
         for subject in self.subjects.iter() {
             if let Some(file) = self.plan.files.get_mut(&subject.path) {
                 let fits = |m: &Mutant| plan::apply(m, &subject.head_text, &subject.hidden).is_ok();
-                file.mutants.retain(|m| m.open || fits(&m.mutant));
+                file.mutants.retain(|m| fits(&m.mutant));
             }
         }
         let results: BTreeMap<(&str, &str, &str), Status> = self
@@ -928,7 +973,7 @@ impl Run {
                 ..
             } = &saved.mutant;
             match results.get(&(file.as_str(), search.as_str(), replace.as_str())) {
-                Some(Status::Killed) => saved.open = false,
+                Some(Status::Killed) if self.kills_confirmed => saved.open = false,
                 Some(status) if status.is_open() => saved.open = true,
                 _ => {},
             }
@@ -972,7 +1017,10 @@ impl Run {
     }
 
     /// What a green result must not hide.
-    fn notes(&self) -> String {
+    fn notes(
+        &self,
+        verdict: Verdict,
+    ) -> String {
         let mut notes = String::new();
         if !self.subjects.is_empty() && !self.unproved.is_empty() {
             let files: Vec<&str> = self.unproved.keys().map(String::as_str).collect();
@@ -984,15 +1032,27 @@ impl Run {
                 ". Earlier survivors that no longer fit the code: {outdated}"
             ));
         }
+        let unsettled = self.unsettled_survivors();
+        if unsettled > 0 && verdict.exit_code() == 0 {
+            notes.push_str(&format!(
+                ". Earlier survivors that this run did not settle: {unsettled}"
+            ));
+        }
         notes
     }
 
-    fn why_not_applicable(&self) -> String {
-        if self.inputs.base == self.inputs.head {
-            "base and head are the same commit".to_owned()
-        } else {
-            "no production code changed what runs".to_owned()
-        }
+    /// Open in the plan and not tested here, because a green run has closed what it killed: in another file, outside the changed lines, or not buildable now.
+    fn unsettled_survivors(&self) -> usize {
+        let settled = |saved: &Mutant| {
+            self.mutants.iter().any(|m| {
+                m.status.is_open()
+                    && m.file == saved.file
+                    && m.search == saved.search
+                    && m.replace == saved.replace
+            })
+        };
+        let saved = self.plan.files.values().flat_map(|file| &file.mutants);
+        saved.filter(|m| m.open && !settled(&m.mutant)).count()
     }
 
     fn count(&self) -> Counts {
@@ -1044,7 +1104,8 @@ impl Run {
                 self.nothing_to_mutate(diff_dismissed.is_some())
             },
             None if self.subjects.is_empty() => {
-                (Verdict::NotApplicable, self.why_not_applicable(), None)
+                let reason = "no production code changed what runs".to_owned();
+                (Verdict::NotApplicable, reason, None)
             },
             None if self.inputs.plan.is_none() => (
                 Verdict::Ready,
@@ -1059,7 +1120,7 @@ impl Run {
                 diff_dismissed: diff_dismissed.is_some(),
             }),
         };
-        let reason = reason + &self.notes();
+        let reason = reason + &self.notes(verdict);
         self.timing.total = millis(self.started.elapsed());
         self.plan_info.generator.clone_from(&self.plan.generator);
         Report {
@@ -1081,6 +1142,7 @@ impl Run {
             ignored: self.ignored,
             targets,
             counts,
+            kills_confirmed: self.kills_confirmed,
             mutants: self.mutants,
             timing_ms: self.timing,
         }

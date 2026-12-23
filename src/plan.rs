@@ -22,6 +22,16 @@ pub struct Mutant {
     pub rationale: String,
 }
 
+impl Mutant {
+    /// The same change, whatever the reason given for it.
+    pub fn is_same_edit(
+        &self,
+        other: &Self,
+    ) -> bool {
+        self.search == other.search && self.replace == other.replace
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedMutant {
     #[serde(flatten)]
