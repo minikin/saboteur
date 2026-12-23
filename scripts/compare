@@ -83,7 +83,7 @@ mutants() {
   shift
   echo "cargo-mutants, $folder" >&2
   mkdir -p "$out/$folder"
-  cargo mutants --dir "./$root" --output "$out/$folder" --test-tool nextest --jobs 1 --no-shuffle --colors never "$@" \
+  cargo mutants --workspace --dir "./$root" --output "$out/$folder" --test-tool nextest --jobs 1 --no-shuffle --colors never "$@" \
     > "$out/$folder/log" 2>&1 || code=$?
   local found="$out/$folder/mutants.out/outcomes.json"
   if [[ $code =~ ^[023]$ && -f $found ]]; then
