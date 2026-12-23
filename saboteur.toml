@@ -19,6 +19,7 @@ pass_env = ["HOME", "PATH"]
 name = "saboteur"
 language = "rust"
 include = ["src/**/*.rs"]
+tests = ["tests/check.rs"]
 check = ["cargo", "check", "--quiet", "--locked"]
 check_rejects = 'error\[E\d+\]'
 test = [

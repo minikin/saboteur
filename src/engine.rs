@@ -1,98 +1,82 @@
 //! One run: classify the diff, prove the clean code, get mutants, test them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::config::{Config, Language, Setup, Target};
-use crate::evidence::{self, Outcome};
-use crate::exec::{self, Interrupt, Output, Spec};
+use crate::advice::{self, TestFile};
+use crate::config::{Config, Language, Target};
+use crate::crew::{Crew, Task, explain, spread};
+use crate::exec::Interrupt;
+use crate::generator;
 use crate::lines::{self, Lines};
-use crate::plan::{self, Mutant, Plan, Response, SavedFile, SavedMutant, Segment};
-use crate::repo::{Change, Repo, Workspace, sha256};
-use crate::report::{Dismissals, Ignored, MutantResult, PlanInfo, Report, Status, Timing};
+use crate::plan::{self, Kind, Mutant, Plan, SavedFile, SavedMutant, Segment};
+use crate::repo::{Change, Home, Repo, sha256};
+use crate::report::{
+    Dismissals, Ignored, MutantResult, PlanInfo, Report, Status, TestsShown, Timing,
+};
 use crate::rust_lang;
 use crate::stop::{Failure, Result, Stage, Stop, internal};
-use crate::verdict::{Counts, Results, TargetResult, Verdict, decide};
+use crate::verdict::{Counts, Results, TargetResult, Verdict, advice as decide_advice, decide};
+use crate::worker::{Clock, Subject, Worker, diff_failure, left, out_of_time};
 
 pub struct Inputs {
     pub repo: Repo,
     pub base: String,
     pub head: String,
     pub commits: u64,
-    pub config: Config,
+    pub config: Arc<Config>,
     pub cache: PathBuf,
     pub interrupt: Interrupt,
     pub dismissals: Dismissals,
+    pub jobs: usize,
     /// `None` stops after the baseline.
-    pub plan_path: Option<PathBuf>,
-}
-
-/// A changed production file.
-struct Subject {
-    path: String,
-    local: String,
-    target: usize,
-    base_text: Option<String>,
-    head_text: String,
-    head_blob: String,
-    base_blob: String,
-    touched: Lines,
-    hidden: Lines,
-    head_key: String,
-}
-
-/// What was already proved on clean code.
-#[derive(Default)]
-struct Baseline {
-    checked: BTreeSet<(usize, Vec<String>)>,
-    /// Test commands and how long they took.
-    clean: HashMap<(usize, Vec<String>), Duration>,
-    time_left: Duration,
+    pub plan: Option<(Kind, PathBuf)>,
 }
 
 pub struct Run {
-    inputs: Inputs,
+    inputs: Arc<Inputs>,
     started: Instant,
     ignored: Vec<Ignored>,
-    subjects: Vec<Subject>,
+    /// Shared with the thread that builds the extra clones while the generator works.
+    subjects: Arc<Vec<Subject>>,
     mutants: Vec<MutantResult>,
-    /// Normalized results already tested, so one bug is not counted twice.
+    /// IDs and normalized results already tested, so one bug is not counted twice.
     seen: BTreeSet<String>,
     plan: Plan,
     plan_info: PlanInfo,
+    /// Test files `advise` may show. Read once, from the clean clone.
+    test_files: Vec<TestFile>,
+    tests_shown: Option<TestsShown>,
     timing: Timing,
-    baseline: Baseline,
-    /// The end of the time for everything after the baseline.
-    deadline: Instant,
+}
+
+/// A generator request that is ready to be sent.
+struct Request {
+    target: usize,
+    batch: Vec<Segment>,
 }
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-fn diff_failure(
-    path: &str,
-    why: impl std::fmt::Display,
-) -> Stop {
-    Failure::new(Stage::Diff, format!("{path}: {why}")).into()
-}
-
 impl Run {
     pub fn new(inputs: Inputs) -> Self {
         Self {
-            inputs,
+            inputs: Arc::new(inputs),
             started: Instant::now(),
             ignored: Vec::new(),
-            subjects: Vec::new(),
+            subjects: Arc::default(),
             mutants: Vec::new(),
             seen: BTreeSet::new(),
             plan: Plan::default(),
             plan_info: PlanInfo::default(),
+            test_files: Vec::new(),
+            tests_shown: None,
             timing: Timing::default(),
-            baseline: Baseline::default(),
-            deadline: Instant::now(),
         }
     }
 
@@ -107,64 +91,186 @@ impl Run {
     }
 
     fn steps(&mut self) -> Result<()> {
-        self.classify()?;
+        let inputs = Arc::clone(&self.inputs);
+        // Before any work, because a wrong plan file is a wrong argument.
+        self.load_plan()?;
+        self.subjects = Arc::new(self.classify()?);
         if self.subjects.is_empty() {
             return Ok(());
         }
-        let limit = Duration::from_secs(self.inputs.config.limits.baseline_secs);
+        let config = &inputs.config;
+        self.need_test_patterns()?;
+        let limit = Duration::from_secs(config.limits.baseline_secs);
         let deadline = Instant::now() + limit;
-        let workspace = self
-            .inputs
-            .repo
-            .workspace(&self.inputs.cache, &self.inputs.head, limit)?;
-        self.set_up(&workspace, deadline)?;
-        self.drop_unchanged_runtime(&workspace)?;
+        let home = inputs.repo.home(&inputs.cache, limit)?;
+        // Another run may have changed the plan while this one waited for its turn.
+        self.load_plan()?;
+        let interrupt = inputs.interrupt.group();
+        let clock = Clock {
+            baseline_left: left(deadline),
+            baseline_spent: Duration::ZERO,
+            deadline,
+        };
+        let mut first = Worker::new(
+            Arc::clone(config),
+            interrupt.clone(),
+            inputs.repo.workspace(&home, &inputs.head, 0)?,
+            clock,
+            inputs.jobs > 1,
+        )?;
+        first.set_up(&self.subjects, deadline)?;
+        self.drop_unchanged_runtime(&first)?;
         if self.subjects.is_empty() {
             return Ok(());
+        }
+        if self.is_advice() {
+            // Before the tests run, because a test may change its own files.
+            self.read_test_files(first.root())?;
         }
         self.timing.baseline = millis(self.started.elapsed());
-        self.baseline.time_left = left(deadline);
-        self.prove_baseline(&workspace)?;
-        let Some(plan_path) = self.inputs.plan_path.clone() else {
-            return Ok(());
-        };
+        first.clock.baseline_left = left(deadline);
+        let result = self.prove_baseline(&mut first);
+        let mut crew = Crew::new(first, interrupt);
+        let result = result.and_then(|()| match &inputs.plan {
+            Some((_, path)) => self.work(&mut crew, &home, path),
+            None if inputs.jobs > 1 => self.prove_side_by_side(&mut crew, &home),
+            None => Ok(()),
+        });
+        self.timing.baseline += millis(crew.workers[0].clock.baseline_spent);
+        result
+    }
 
-        self.deadline = Instant::now() + Duration::from_secs(self.inputs.config.limits.total_secs);
-        self.plan = Plan::load(&plan_path);
-        let result = self.mutate(&workspace, &plan_path);
+    fn load_plan(&mut self) -> Result<()> {
+        if let Some((kind, path)) = &self.inputs.plan {
+            self.plan = Plan::load(path, *kind)?;
+        }
+        Ok(())
+    }
+
+    /// `advise` without test files would be a check with a softer name.
+    fn need_test_patterns(&self) -> Result<()> {
+        let mut targets = self.used_targets().into_iter().map(|(_, target)| target);
+        match targets.find(|target| self.is_advice() && target.tests.is_none()) {
+            Some(target) => Err(Stop::Usage(format!(
+                "advise needs `tests` in target {:?}, the test files it may show to the generator",
+                target.name
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    fn prove_side_by_side(
+        &self,
+        crew: &mut Crew,
+        home: &Home,
+    ) -> Result<()> {
+        let started = Instant::now();
+        let jobs = self.inputs.jobs;
+        let workers = hire(&self.inputs, &self.subjects, home, crew, jobs, false)?;
+        crew.workers[0].clock.spend(started.elapsed());
+        crew.workers.extend(workers);
+        let files: Vec<usize> = (0..self.subjects.len()).collect();
+        crew.prove_together(&self.subjects, &files)
+    }
+
+    fn is_advice(&self) -> bool {
+        matches!(self.inputs.plan, Some((Kind::Advise, _)))
+    }
+
+    fn work(
+        &mut self,
+        crew: &mut Crew,
+        home: &Home,
+        plan_path: &Path,
+    ) -> Result<()> {
+        crew.workers[0].clock.deadline =
+            Instant::now() + Duration::from_secs(self.inputs.config.limits.total_secs);
+        let result = self.mutate(crew, home, plan_path);
         self.mark_open();
-        crate::report::write_json(&plan_path, &self.plan)?;
+        crate::report::write_json(plan_path, &self.plan)?;
         result
     }
 
     fn mutate(
         &mut self,
-        workspace: &Workspace,
+        crew: &mut Crew,
+        home: &Home,
         plan_path: &Path,
     ) -> Result<()> {
-        self.complete_plan()?;
+        let (missing, requests) = self.open_requests()?;
+        self.hire_and_ask(crew, home, &missing, &requests)?;
         // The mutants are paid for. A crash from here on must not lose them.
         crate::report::write_json(plan_path, &self.plan)?;
-        let planned: Vec<Mutant> = self
+        self.test_mutants(crew, &self.planned())?;
+        if !self.is_advice() {
+            self.top_up(crew)?;
+        }
+        let killed: BTreeSet<&str> = self
+            .mutants
+            .iter()
+            .filter(|m| m.status == Status::Killed)
+            .map(|m| m.file.as_str())
+            .collect();
+        let killed: Vec<&Subject> = self
             .subjects
+            .iter()
+            .filter(|s| killed.contains(s.path.as_str()))
+            .collect();
+        crew.confirm(&killed)
+    }
+
+    fn planned(&self) -> Vec<Mutant> {
+        self.subjects
             .iter()
             .filter_map(|s| self.plan.files.get(&s.path))
             .flat_map(|file| file.mutants.iter().map(|m| m.mutant.clone()))
-            .collect();
-        for mutant in planned {
-            self.test_mutant(workspace, &mutant)?;
-        }
-        self.top_up(workspace)?;
-        self.confirm_clean(workspace)
+            .collect()
+    }
+
+    /// The generator only waits for the network, so the extra clones are built in the meantime.
+    fn hire_and_ask(
+        &mut self,
+        crew: &mut Crew,
+        home: &Home,
+        missing: &[usize],
+        requests: &[Request],
+    ) -> Result<()> {
+        let most =
+            self.planned().len() + requests.len() * self.inputs.config.limits.mutants_per_call;
+        let jobs = self.inputs.jobs.min(most);
+        let deadline = crew.workers[0].clock.deadline;
+        // Without a request there is no waiting time to use.
+        let warm_up = !requests.is_empty();
+        let (inputs, subjects) = (Arc::clone(&self.inputs), Arc::clone(&self.subjects));
+        let (hired, asked) = thread::scope(|scope| {
+            let crew = &*crew;
+            let hired = scope.spawn(|| hire(&inputs, &subjects, home, crew, jobs, warm_up));
+            let asked = self.ask(requests, missing, deadline);
+            if asked.is_err() {
+                crew.interrupt.cancel();
+            }
+            let waited = Instant::now();
+            let hired = hired
+                .join()
+                .unwrap_or_else(|_| Err(internal("build a clone", "a thread crashed")));
+            (hired.map(|workers| (workers, waited.elapsed())), asked)
+        });
+        asked?;
+        let (workers, waited) = hired?;
+        // Building is part of the baseline. It takes nothing from the time for the mutants.
+        crew.workers[0].clock.spend(waited);
+        crew.workers.extend(workers);
+        Ok(())
     }
 
     /// Every changed file must be ignored by a rule or belong to a target.
-    fn classify(&mut self) -> Result<()> {
+    fn classify(&mut self) -> Result<Vec<Subject>> {
         let changes = self
             .inputs
             .repo
             .changes(&self.inputs.base, &self.inputs.head)?;
         let mut uncovered = Vec::new();
+        let mut subjects = Vec::new();
         for change in changes {
             let config = &self.inputs.config;
             if let Some(rule) = config.ignore.iter().find(|p| p.matches(&change.path)) {
@@ -195,13 +301,13 @@ impl Run {
                             rule: "no production line left to mutate".to_owned(),
                         });
                     } else {
-                        self.subjects.push(subject);
+                        subjects.push(subject);
                     }
                 },
             }
         }
         if uncovered.is_empty() {
-            return Ok(());
+            return Ok(subjects);
         }
         let message = format!("no target or ignore rule covers: {}", uncovered.join(", "));
         Err(Failure::new(Stage::Uncovered, message).into())
@@ -233,12 +339,13 @@ impl Run {
             },
             None => Lines::new(),
         };
-        let touched = lines::touched(base_text.as_deref().unwrap_or(""), &head_text);
-        let source = lines::split(&head_text);
-        let touched: Lines = touched
-            .into_iter()
-            .filter(|l| !hidden.contains(l) && !source[l - 1].trim().is_empty())
-            .collect();
+        let base = base_text.as_deref().unwrap_or("");
+        // A base that does not parse hides nothing, which can only ask for more.
+        let base_hidden = match self.inputs.config.targets[target].language {
+            Some(Language::Rust) => rust_lang::test_lines(base).unwrap_or_default(),
+            None => Lines::new(),
+        };
+        let touched = lines::touched((base, &base_hidden), (&head_text, &hidden));
         Ok(Subject {
             path: path.clone(),
             local,
@@ -253,62 +360,6 @@ impl Run {
         })
     }
 
-    fn set_up(
-        &self,
-        workspace: &Workspace,
-        deadline: Instant,
-    ) -> Result<()> {
-        for (index, target) in self.used_targets() {
-            let root = workspace.root.join(&target.root);
-            for (step, setup) in target.setup.iter().enumerate() {
-                let marker = workspace.state.join(format!("{index}-{step}"));
-                self.run_setup(target, setup, &root, &marker, deadline)?;
-            }
-        }
-        // A smudge filter or a line-ending rule would make our copy differ from the text we mutate.
-        for subject in &self.subjects {
-            let on_disk = fs::read(workspace.root.join(&subject.path))
-                .map_err(|e| diff_failure(&subject.path, e))?;
-            if on_disk != subject.head_text.as_bytes() {
-                return Err(diff_failure(
-                    &subject.path,
-                    "the checked-out file differs from the committed one",
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn run_setup(
-        &self,
-        target: &Target,
-        setup: &Setup,
-        root: &Path,
-        marker: &Path,
-        deadline: Instant,
-    ) -> Result<()> {
-        let mut parts = vec![format!("{:?} {:?}", setup.run, target.env).into_bytes()];
-        for input in &setup.inputs {
-            let bytes = fs::read(root.join(input)).map_err(|e| {
-                let message = format!("setup input {input} of target {}: {e}", target.name);
-                Failure::new(Stage::Baseline, message)
-            })?;
-            parts.push(bytes);
-        }
-        let digest = sha256(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>());
-        if !setup.inputs.is_empty() && fs::read_to_string(marker).is_ok_and(|done| done == digest) {
-            return Ok(());
-        }
-        let _ = fs::remove_file(marker);
-        let limit = left(deadline);
-        let mut out = self.command(target, &setup.run, root, None, limit, Stage::Baseline)?;
-        if !out.succeeded() {
-            let failure = out.failure(Stage::Baseline, "setup failed", &setup.run)?;
-            return Err(failure.into());
-        }
-        fs::write(marker, digest).map_err(|e| internal("setup marker", e))
-    }
-
     fn used_targets(&self) -> Vec<(usize, &Target)> {
         let used: BTreeSet<usize> = self.subjects.iter().map(|s| s.target).collect();
         used.into_iter()
@@ -316,93 +367,15 @@ impl Run {
             .collect()
     }
 
-    fn command(
-        &self,
-        target: &Target,
-        argv: &[String],
-        cwd: &Path,
-        stdin: Option<&[u8]>,
-        limit: Duration,
-        stage: Stage,
-    ) -> Result<Output> {
-        let env: Vec<_> = target
-            .env
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        exec::run(
-            &Spec {
-                argv,
-                cwd,
-                only_env: None,
-                env: &env,
-                stdin,
-                limit,
-            },
-            stage,
-            &self.inputs.interrupt,
-        )
-    }
-
-    /// The code reduced to what runs. `Ok(Err(_))` means the text does not parse.
-    fn normalize(
-        &self,
-        workspace: &Workspace,
-        subject: &Subject,
-        text: &str,
-    ) -> Result<std::result::Result<String, String>> {
-        let target = &self.inputs.config.targets[subject.target];
-        let Some(template) = &target.normalize else {
-            return Ok(match target.language {
-                Some(Language::Rust) => rust_lang::runtime_tokens(text),
-                // Without a parser only blank lines and trailing spaces are known to be harmless.
-                None => Ok(text
-                    .lines()
-                    .map(str::trim_end)
-                    .filter(|l| !l.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n")),
-            });
-        };
-        let root = workspace.root.join(&target.root);
-        let argv = self
-            .render(workspace, subject, template, None)?
-            .ok_or_else(|| {
-                Failure::new(
-                    Stage::Baseline,
-                    "normalize uses a placeholder that has no value here",
-                )
-            })?;
-        let limit = Duration::from_secs(self.inputs.config.limits.mutant_floor_secs);
-        let mut out = self.command(
-            target,
-            &argv,
-            &root,
-            Some(text.as_bytes()),
-            limit,
-            Stage::Baseline,
-        )?;
-        if out.timed_out || out.code.is_none() {
-            return Err(out
-                .failure(Stage::Baseline, "normalize failed", &argv)?
-                .into());
-        }
-        if !out.succeeded() {
-            return Ok(Err(out
-                .failure(Stage::Baseline, "normalize failed", &argv)?
-                .output_tail));
-        }
-        Ok(Ok(sha256(&[&out.stdout()?])))
-    }
-
     fn drop_unchanged_runtime(
         &mut self,
-        workspace: &Workspace,
+        worker: &Worker,
     ) -> Result<()> {
+        let subjects = Arc::into_inner(std::mem::take(&mut self.subjects)).unwrap_or_default();
         let mut kept = Vec::new();
-        for mut subject in std::mem::take(&mut self.subjects) {
-            let head = self
-                .normalize(workspace, &subject, &subject.head_text)?
+        for mut subject in subjects {
+            let head = worker
+                .normalize(&subject, &subject.head_text)?
                 .map_err(|why| {
                     Failure::new(
                         Stage::Baseline,
@@ -410,8 +383,8 @@ impl Run {
                     )
                 })?;
             let base = match &subject.base_text {
-                Some(text) => self.normalize(workspace, &subject, text)?.ok(),
-                None => self.normalize(workspace, &subject, "")?.ok(),
+                Some(text) => worker.normalize(&subject, text)?.ok(),
+                None => worker.normalize(&subject, "")?.ok(),
             };
             if base.as_ref() == Some(&head) {
                 self.ignored.push(Ignored {
@@ -423,256 +396,50 @@ impl Run {
                 kept.push(subject);
             }
         }
-        self.subjects = kept;
+        self.subjects = Arc::new(kept);
         Ok(())
-    }
-
-    /// Fill in placeholders. `None` when one of them has no value for this file.
-    fn render(
-        &self,
-        workspace: &Workspace,
-        subject: &Subject,
-        template: &[String],
-        report: Option<&Path>,
-    ) -> Result<Option<Vec<String>>> {
-        let target = &self.inputs.config.targets[subject.target];
-        let uses = |name: &str| template.iter().any(|arg| arg.contains(name));
-        let extension = Path::new(&subject.path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default();
-        let loader = match extension {
-            "mts" | "cts" => "ts",
-            "mjs" | "cjs" => "js",
-            other => other,
-        };
-        let mut values: Vec<(&str, Option<String>)> = vec![
-            ("{file}", Some(subject.local.clone())),
-            ("{loader}", Some(loader.to_owned())),
-        ];
-        if let Some(report) = report {
-            values.push(("{report}", Some(report.display().to_string())));
-        }
-        if target.language == Some(Language::Rust)
-            && ["{package}", "{cargo_target}", "{module}"]
-                .into_iter()
-                .any(uses)
-        {
-            let facts = rust_lang::cargo_facts(&workspace.root, &subject.path)
-                .map_err(|why| Failure::new(Stage::Baseline, why))?;
-            values.push(("{package}", Some(facts.package)));
-            values.push(("{cargo_target}", Some(facts.target_flag.to_owned())));
-            values.push(("{module}", facts.module));
-        }
-        let mut argv = template.to_vec();
-        for (name, value) in values {
-            match value {
-                Some(value) => argv
-                    .iter_mut()
-                    .for_each(|arg| *arg = arg.replace(name, &value)),
-                None if uses(name) => return Ok(None),
-                None => {},
-            }
-        }
-        Ok(Some(argv))
-    }
-
-    fn run_test(
-        &self,
-        workspace: &Workspace,
-        subject: &Subject,
-        template: &[String],
-        limit: Duration,
-        stage: Stage,
-    ) -> Result<Option<(Outcome, Output, Vec<String>)>> {
-        let target = &self.inputs.config.targets[subject.target];
-        let dir = tempfile::tempdir().map_err(|e| internal("temporary folder", e))?;
-        let report = dir.path().join("report.json");
-        let Some(argv) = self.render(workspace, subject, template, Some(&report))? else {
-            return Ok(None);
-        };
-        let out = self.command(
-            target,
-            &argv,
-            &workspace.root.join(&target.root),
-            None,
-            limit,
-            stage,
-        )?;
-        let mut outcome = evidence::read(
-            &target.evidence,
-            out.code,
-            &fs::read(&report).unwrap_or_default(),
-        );
-        if let Outcome::Failed(names) = &mut outcome {
-            // Runners print absolute paths, and the clone's location means nothing to the reader of a report.
-            let clone = format!("{}/", workspace.root.display());
-            for name in names {
-                *name = name.replace(&clone, "");
-            }
-        }
-        Ok(Some((outcome, out, argv)))
-    }
-
-    fn check(
-        &self,
-        workspace: &Workspace,
-        subject: &Subject,
-        limit: Duration,
-        stage: Stage,
-    ) -> Result<Option<(Output, Vec<String>)>> {
-        let target = &self.inputs.config.targets[subject.target];
-        let Some(template) = &target.check else {
-            return Ok(None);
-        };
-        let argv = self
-            .render(workspace, subject, template, None)?
-            .ok_or_else(|| {
-                Failure::new(
-                    Stage::Baseline,
-                    "check uses a placeholder that has no value here",
-                )
-            })?;
-        let out = self.command(
-            target,
-            &argv,
-            &workspace.root.join(&target.root),
-            None,
-            limit,
-            stage,
-        )?;
-        Ok(Some((out, argv)))
     }
 
     /// Prove one file of each target before the generator is paid. The others follow when they get a mutant.
     fn prove_baseline(
-        &mut self,
-        workspace: &Workspace,
+        &self,
+        worker: &mut Worker,
     ) -> Result<()> {
-        let all = self.inputs.plan_path.is_none();
+        let all = self.inputs.plan.is_none();
         let mut targets = BTreeSet::new();
-        for index in 0..self.subjects.len() {
-            if targets.insert(self.subjects[index].target) || all {
-                self.prove_clean(workspace, index)?;
-            }
-        }
-        Ok(())
+        self.subjects
+            .iter()
+            .filter(|subject| targets.insert(subject.target) || all)
+            .try_for_each(|subject| worker.prove(subject))
     }
 
-    /// Build and test the clean code with every command a mutant in this file will need.
-    fn prove_clean(
+    /// The test files at head, and the test code inside the changed files.
+    fn read_test_files(
         &mut self,
-        workspace: &Workspace,
-        index: usize,
+        root: &Path,
     ) -> Result<()> {
-        let started = Instant::now();
-        let deadline = started + self.baseline.time_left;
-        let subject = &self.subjects[index];
-        let target = &self.inputs.config.targets[subject.target];
-        if let Some(template) = &target.check
-            && let Some(argv) = self.render(workspace, subject, template, None)?
-            && !self
-                .baseline
-                .checked
-                .contains(&(subject.target, argv.clone()))
-        {
-            if let Some((mut out, argv)) =
-                self.check(workspace, subject, left(deadline), Stage::Baseline)?
-                && !out.succeeded()
+        let config = &self.inputs.config;
+        for subject in self.subjects.iter().filter(|s| !s.hidden.is_empty()) {
+            let source = lines::split(&subject.head_text);
+            let text = subject.hidden.iter().map(|line| source[line - 1]).collect();
+            self.test_files.push(TestFile {
+                path: subject.path.clone(),
+                text,
+            });
+        }
+        let changed: BTreeSet<&str> = self.subjects.iter().map(|s| s.path.as_str()).collect();
+        for path in self.inputs.repo.files(&self.inputs.head)? {
+            if changed.contains(path.as_str()) || !config.targets.iter().any(|t| t.may_show(&path))
             {
-                return Err(out
-                    .failure(Stage::Baseline, "the clean code fails its check", &argv)?
-                    .into());
-            }
-            self.baseline.checked.insert((subject.target, argv));
-        }
-        for template in &target.test {
-            let Some(argv) = self.render(workspace, subject, template, None)? else {
                 continue;
-            };
-            let key = (subject.target, argv);
-            if !self.baseline.clean.contains_key(&key) {
-                let elapsed = self.clean_test(workspace, subject, template, left(deadline))?;
-                self.baseline.clean.insert(key, elapsed);
             }
-        }
-        // It has its own limit, so it takes nothing from the time for mutants.
-        let spent = started.elapsed();
-        self.baseline.time_left = self.baseline.time_left.saturating_sub(spent);
-        self.deadline += spent;
-        self.timing.baseline += millis(spent);
-        Ok(())
-    }
-
-    fn clean_test(
-        &self,
-        workspace: &Workspace,
-        subject: &Subject,
-        template: &[String],
-        limit: Duration,
-    ) -> Result<Duration> {
-        let Some((outcome, mut out, argv)) =
-            self.run_test(workspace, subject, template, limit, Stage::Baseline)?
-        else {
-            return Ok(Duration::ZERO);
-        };
-        let why = match outcome {
-            _ if out.timed_out => "the clean tests did not finish".to_owned(),
-            Outcome::Passed | Outcome::NoTests => return Ok(out.elapsed),
-            Outcome::Failed(names) => {
-                format!("the clean code fails its tests {}", names.join(", "))
-            },
-            Outcome::Unclear(why) => format!("the clean tests gave no clear result, {why}"),
-        };
-        Err(out.failure(Stage::Baseline, why.trim_end(), &argv)?.into())
-    }
-
-    /// Tests that fail on clean code after the last mutant would have "killed" anything.
-    fn confirm_clean(
-        &self,
-        workspace: &Workspace,
-    ) -> Result<()> {
-        // It repeats part of the baseline, so it gets the baseline's time and not what the mutants left over.
-        let limit = Duration::from_secs(self.inputs.config.limits.baseline_secs);
-        let mut done = BTreeSet::new();
-        let killed: BTreeSet<&str> = self
-            .mutants
-            .iter()
-            .filter(|m| m.status == Status::Killed)
-            .map(|m| m.file.as_str())
-            .collect();
-        for subject in self
-            .subjects
-            .iter()
-            .filter(|s| killed.contains(s.path.as_str()))
-        {
-            for template in &self.inputs.config.targets[subject.target].test {
-                let Some(key) = self.render(workspace, subject, template, None)? else {
-                    continue;
-                };
-                if done.insert((subject.target, key)) {
-                    if let Some((mut out, argv)) =
-                        self.check(workspace, subject, limit, Stage::Check)?
-                        && !out.succeeded()
-                    {
-                        return Err(out
-                            .failure(Stage::Check, "the clean check fails after the run", &argv)?
-                            .into());
-                    }
-                    self.clean_test(workspace, subject, template, limit)?;
-                }
+            let bytes = std::fs::read(root.join(&path)).map_err(|e| diff_failure(&path, e))?;
+            // A fixture can match the pattern too, and nobody can read tests in a binary file.
+            if let Ok(text) = String::from_utf8(bytes) {
+                self.test_files.push(TestFile { path, text });
             }
         }
         Ok(())
-    }
-
-    fn test_limit(
-        &self,
-        clean: Duration,
-    ) -> Duration {
-        (clean * 3).max(Duration::from_secs(
-            self.inputs.config.limits.mutant_floor_secs,
-        ))
     }
 
     fn plan_key(
@@ -681,19 +448,34 @@ impl Run {
     ) -> String {
         let config = &self.inputs.config;
         let target = &config.targets[subject.target];
-        let settings = format!(
-            "{} {:?} {:?} {:?} {}",
+        let mut settings = format!(
+            "{} {:?} {:?} {}",
             plan::PROMPT_VERSION,
-            subject.touched,
             config.generator.command,
             target.prompt_hints,
             config.limits.mutants_per_call
         );
-        sha256(&[subject.head_blob.as_bytes(), settings.as_bytes()])
+        if self.is_advice() {
+            settings.push_str(" advise");
+        }
+        // Without the test code, so that a new test for a survivor keeps the other mutants. An empty line often comes
+        // with a new test module, and it carries no mutant.
+        let mut code = String::new();
+        for (line, text) in (1..).zip(lines::split(&subject.head_text)) {
+            if !subject.hidden.contains(&line) && !text.trim().is_empty() {
+                code.push(if subject.touched.contains(&line) {
+                    '+'
+                } else {
+                    ' '
+                });
+                code.push_str(text);
+            }
+        }
+        sha256(&[code.as_bytes(), settings.as_bytes()])
     }
 
-    /// Reuse what still fits, then ask for the rest.
-    fn complete_plan(&mut self) -> Result<()> {
+    /// Reuse what still fits. Returns the files that need new mutants, and the requests for them.
+    fn open_requests(&mut self) -> Result<(Vec<usize>, Vec<Request>)> {
         let mut missing = Vec::new();
         for (index, subject) in self.subjects.iter().enumerate() {
             let key = self.plan_key(subject);
@@ -729,7 +511,7 @@ impl Run {
             requests.extend(
                 self.requests_for(wanted)?
                     .into_iter()
-                    .map(|batch| (target, batch)),
+                    .map(|batch| Request { target, batch }),
             );
         }
         let limit = self.inputs.config.limits.max_generator_calls;
@@ -740,12 +522,19 @@ impl Run {
             );
             return Err(Failure::new(Stage::TooLarge, message).into());
         }
-        for (target, batch) in requests {
-            for mutant in self.generate(target, &batch)? {
-                self.remember(mutant);
-            }
+        Ok((missing, requests))
+    }
+
+    fn ask(
+        &mut self,
+        requests: &[Request],
+        missing: &[usize],
+        deadline: Instant,
+    ) -> Result<()> {
+        for mutant in self.generate(requests, deadline)? {
+            self.remember(mutant);
         }
-        for index in missing {
+        for &index in missing {
             let key = self.plan_key(&self.subjects[index]);
             if let Some(file) = self.plan.files.get_mut(&self.subjects[index].path) {
                 file.key = key;
@@ -797,66 +586,73 @@ impl Run {
 
     fn generate(
         &mut self,
-        target: usize,
-        batch: &[Segment],
+        requests: &[Request],
+        deadline: Instant,
     ) -> Result<Vec<Mutant>> {
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let started = Instant::now();
+        let bodies = requests
+            .iter()
+            .map(|request| self.write_request(request))
+            .collect::<Result<Vec<_>>>()?;
         let config = &self.inputs.config;
-        let files: BTreeSet<&str> = batch.iter().map(|s| s.file.as_str()).collect();
+        let answers =
+            generator::call_all(&config.generator, &bodies, deadline, &self.inputs.interrupt);
+        self.plan_info.calls += answers.calls;
+        self.timing.generator += millis(started.elapsed());
+        answers.outcome?;
+        let mut mutants = Vec::new();
+        for answer in answers.responses {
+            self.plan.generator = answer.generator;
+            mutants.extend(
+                answer
+                    .mutants
+                    .into_iter()
+                    .take(config.limits.mutants_per_call),
+            );
+        }
+        Ok(mutants)
+    }
+
+    fn write_request(
+        &mut self,
+        request: &Request,
+    ) -> Result<Vec<u8>> {
+        let limits = &self.inputs.config.limits;
+        let tests = if self.is_advice() {
+            let code: String = request.batch.iter().map(|s| s.text.as_str()).collect();
+            let (text, shown) = advice::pick(&self.test_files, &code, limits.test_bytes);
+            if text.is_empty() {
+                let why = "no test code to show, check `tests` and limits.test_bytes in the config";
+                return Err(Failure::new(Stage::NoTestFiles, why).into());
+            }
+            self.tests_shown.get_or_insert_default().merge(shown);
+            Some(text)
+        } else {
+            None
+        };
+        let files: BTreeSet<&str> = request.batch.iter().map(|s| s.file.as_str()).collect();
         let tried: Vec<&Mutant> = files
             .iter()
             .filter_map(|path| self.plan.files.get(*path))
             .flat_map(|file| file.mutants.iter().map(|m| &m.mutant))
             .collect();
-        let max = config.limits.mutants_per_call;
-        let request = plan::request(batch, &config.targets[target].prompt_hints, &tried, max);
-        let stdin = serde_json::to_vec(&request).map_err(|e| internal("generator request", e))?;
-        let limit = left(self.deadline).min(Duration::from_secs(config.generator.timeout_secs));
-        out_of_time(self.deadline)?;
-        // An empty folder, so a generator that looks around finds no tests.
-        let blind = tempfile::tempdir().map_err(|e| internal("temporary folder", e))?;
-        let argv = &config.generator.command;
-        let spec = Spec {
-            argv,
-            cwd: blind.path(),
-            only_env: Some(&config.generator.pass_env),
-            env: &[],
-            stdin: Some(&stdin),
-            limit,
-        };
-        self.plan_info.calls += 1;
-        let mut out = exec::run(&spec, Stage::Generator, &self.inputs.interrupt)?;
-        self.timing.generator += millis(out.elapsed);
-        if !out.succeeded() {
-            return Err(out
-                .failure(Stage::Generator, "the generator failed", argv)?
-                .into());
-        }
-        let response = serde_json::from_slice::<Response>(&out.stdout()?);
-        let response = match response {
-            Ok(response) if response.schema == 1 && !response.mutants.is_empty() => response,
-            Ok(_) => {
-                return Err(out
-                    .failure(Stage::Generator, "the answer has no mutants", argv)?
-                    .into());
-            },
-            Err(e) => {
-                return Err(out
-                    .failure(
-                        Stage::Generator,
-                        &format!("the answer is not valid ({e})"),
-                        argv,
-                    )?
-                    .into());
-            },
-        };
-        self.plan.generator.clone_from(&response.generator);
-        Ok(response.mutants.into_iter().take(max).collect())
+        let body = plan::request(
+            &request.batch,
+            &self.inputs.config.targets[request.target].prompt_hints,
+            &tried,
+            limits.mutants_per_call,
+            tests.as_deref(),
+        );
+        serde_json::to_vec(&body).map_err(|e| internal("generator request", e))
     }
 
     /// Ask for replacements while a target has too few kills and nothing survived.
     fn top_up(
         &mut self,
-        workspace: &Workspace,
+        crew: &mut Crew,
     ) -> Result<()> {
         let targets: Vec<usize> = self
             .used_targets()
@@ -869,17 +665,20 @@ impl Run {
                 && self.is_short(target)
             {
                 let own = (0..self.subjects.len()).filter(|&i| self.subjects[i].target == target);
-                let requests = self.requests_for(own)?;
-                let batch = &requests[turn % requests.len()];
+                let mut requests = self.requests_for(own)?;
+                let rounds = requests.len() * 2;
+                let batch = requests.swap_remove(turn % requests.len());
                 turn += 1;
                 // Two full rounds without enough kills say more about the diff than about luck.
-                if turn > requests.len() * 2 {
+                if turn > rounds {
                     break;
                 }
-                for mutant in self.generate(target, batch)? {
+                let deadline = crew.workers[0].clock.deadline;
+                let mutants = self.generate(&[Request { target, batch }], deadline)?;
+                for mutant in &mutants {
                     self.remember(mutant.clone());
-                    self.test_mutant(workspace, &mutant)?;
                 }
+                self.test_mutants(crew, &mutants)?;
             }
         }
         Ok(())
@@ -889,73 +688,73 @@ impl Run {
         &self,
         target: usize,
     ) -> bool {
-        let open = [Status::Survived, Status::NoTests, Status::TimedOut];
         let result = self.target_result(target);
         result.killed < result.needed
             && !self
                 .mutants
                 .iter()
-                .any(|m| m.dismissed.is_none() && open.contains(&m.status))
+                .any(|m| m.dismissed.is_none() && m.status.is_open())
     }
 
-    fn test_mutant(
+    /// Screen all mutants, then test the ones that are left. The results keep the order of the mutants.
+    fn test_mutants(
         &mut self,
-        workspace: &Workspace,
-        mutant: &Mutant,
+        crew: &mut Crew,
+        mutants: &[Mutant],
     ) -> Result<()> {
-        let mut result = MutantResult {
-            id: String::new(),
-            file: mutant.file.clone(),
-            line: None,
-            status: Status::Rejected,
-            reject_reason: None,
-            dismissed: None,
-            search: mutant.search.clone(),
-            replace: mutant.replace.clone(),
-            rationale: mutant.rationale.clone(),
-            failed_tests: Vec::new(),
-            check_ms: 0,
-            test_ms: 0,
-        };
-        let index = self.subjects.iter().position(|s| s.path == mutant.file);
-        if let Some(index) = index {
-            result.id = plan::mutant_id(mutant, &self.subjects[index].head_text);
-            if self.mutants.iter().any(|m| m.id == result.id) {
-                return Ok(());
+        let mut results = Vec::new();
+        let mut tasks = Vec::new();
+        let mut screened = Ok(());
+        for mutant in mutants {
+            let mut result = MutantResult::new(mutant);
+            let index = self.subjects.iter().position(|s| s.path == mutant.file);
+            if let Some(index) = index {
+                result.id = plan::mutant_id(mutant, &self.subjects[index].head_text);
+                if !self.seen.insert(result.id.clone()) {
+                    continue;
+                }
+            }
+            let verdict = out_of_time(crew.workers[0].clock.deadline)
+                .and_then(|()| self.screen(&crew.workers[0], index, mutant, &mut result));
+            match verdict {
+                Err(stop) => {
+                    // The mutants before this one can still show a survivor.
+                    screened = Err(stop);
+                    break;
+                },
+                Ok(Ok((subject, text))) => {
+                    results.push(None);
+                    tasks.push(Task {
+                        subject,
+                        text,
+                        result,
+                    });
+                },
+                Ok(Err(why)) => {
+                    result.reject_reason = Some(why.to_owned());
+                    results.push(Some(result));
+                },
             }
         }
-        let (index, text) = match self.screen(workspace, index, mutant, &mut result)? {
-            Ok(accepted) => accepted,
-            Err(why) => {
-                result.reject_reason = Some(why.to_owned());
-                self.mutants.push(result);
-                return Ok(());
-            },
-        };
-        self.prove_clean(workspace, index)?;
-        out_of_time(self.deadline)?;
-
-        let subject = &self.subjects[index];
-        let file = workspace.root.join(&subject.path);
-        let write = |text: &str| fs::write(&file, text).map_err(|e| internal("write a mutant", e));
-        write(&text)?;
-        let tested = self.judge(workspace, subject, &mut result);
-        write(&subject.head_text)?;
-        result.status = tested?;
-        if matches!(
-            result.status,
-            Status::Survived | Status::NoTests | Status::TimedOut
-        ) {
-            result.dismissed = self.inputs.dismissals.get(&result.id).cloned();
+        let (tested, outcome) = crew.test(&self.subjects, &tasks);
+        let mut tested = tested.into_iter();
+        for result in results {
+            // A task without a result was stopped by an error.
+            let Some(mut result) = result.or_else(|| tested.next().flatten()) else {
+                continue;
+            };
+            if result.status.is_open() {
+                result.dismissed = self.inputs.dismissals.get(&result.id).cloned();
+            }
+            self.mutants.push(result);
         }
-        self.mutants.push(result);
-        Ok(())
+        outcome.and(screened)
     }
 
     /// The subject and its mutated text, or the reason this mutant would prove nothing.
     fn screen(
         &mut self,
-        workspace: &Workspace,
+        worker: &Worker,
         index: Option<usize>,
         mutant: &Mutant,
         result: &mut MutantResult,
@@ -972,7 +771,7 @@ impl Run {
         if !lines::edit_stays_on(&subject.touched, &subject.head_text, &text) {
             return Ok(Err("outside_changed_lines"));
         }
-        Ok(match self.normalize(workspace, subject, &text)? {
+        Ok(match worker.normalize(subject, &text)? {
             Err(_) => Err("does_not_parse"),
             Ok(key) if key == subject.head_key => Err("no_runtime_change"),
             Ok(key) if !self.seen.insert(format!("{} {key}", subject.path)) => Err("duplicate"),
@@ -980,89 +779,11 @@ impl Run {
         })
     }
 
-    fn judge(
-        &self,
-        workspace: &Workspace,
-        subject: &Subject,
-        result: &mut MutantResult,
-    ) -> Result<Status> {
-        let target = &self.inputs.config.targets[subject.target];
-        if self.is_rejected_by_check(workspace, subject, result)? {
-            return Ok(Status::CheckFailed);
-        }
-        let mut status = Status::NoTests;
-        for template in &target.test {
-            let Some(key) = self.render(workspace, subject, template, None)? else {
-                continue;
-            };
-            let clean = self
-                .baseline
-                .clean
-                .get(&(subject.target, key))
-                .copied()
-                .unwrap_or_default();
-            let limit = self.test_limit(clean).min(left(self.deadline));
-            let Some((outcome, mut out, argv)) =
-                self.run_test(workspace, subject, template, limit, Stage::Test)?
-            else {
-                continue;
-            };
-            result.test_ms += millis(out.elapsed);
-            if out.timed_out {
-                out_of_time(self.deadline)?;
-                return Ok(Status::TimedOut);
-            }
-            match outcome {
-                Outcome::Failed(names) => {
-                    result.failed_tests = names;
-                    return Ok(Status::Killed);
-                },
-                Outcome::Passed => status = Status::Survived,
-                Outcome::NoTests => {},
-                Outcome::Unclear(why) => return Err(out.failure(Stage::Test, why, &argv)?.into()),
-            }
-        }
-        Ok(status)
-    }
-
-    fn is_rejected_by_check(
-        &self,
-        workspace: &Workspace,
-        subject: &Subject,
-        result: &mut MutantResult,
-    ) -> Result<bool> {
-        let checked = self.check(workspace, subject, left(self.deadline), Stage::Check)?;
-        let Some((mut out, argv)) = checked else {
-            return Ok(false);
-        };
-        result.check_ms = millis(out.elapsed);
-        if out.timed_out {
-            let why = "the total time ran out in a check";
-            return Err(out.failure(Stage::Budget, why, &argv)?.into());
-        }
-        if out.succeeded() {
-            return Ok(false);
-        }
-        let text = out.text()?;
-        let rejects = &self.inputs.config.targets[subject.target].check_rejects;
-        if out.code.is_some() && rejects.as_ref().is_some_and(|r| r.0.is_match(&text)) {
-            return Ok(true);
-        }
-        let why = "the check failed for a reason other than the mutant";
-        Err(out.failure(Stage::Check, why, &argv)?.into())
-    }
-
     fn mark_open(&mut self) {
         let open: BTreeSet<(&str, &str, &str)> = self
             .mutants
             .iter()
-            .filter(|m| {
-                m.dismissed.is_none()
-                    && matches!(
-                        m.status,
-                        Status::Survived | Status::NoTests | Status::TimedOut
-                    )
-            })
+            .filter(|m| m.dismissed.is_none() && m.status.is_open())
             .map(|m| (m.file.as_str(), m.search.as_str(), m.replace.as_str()))
             .collect();
         let tested: BTreeSet<(&str, &str, &str)> = self
@@ -1128,7 +849,7 @@ impl Run {
             .map(|(index, _)| self.target_result(*index))
             .collect();
         let mut identity: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
-        for subject in &self.subjects {
+        for subject in self.subjects.iter() {
             identity.insert(&subject.path, (&subject.base_blob, &subject.head_blob));
         }
         let diff_id = sha256(&[b"diff", format!("{identity:?}").as_bytes()]);
@@ -1139,11 +860,12 @@ impl Run {
                 "no production code changed what runs".to_owned(),
                 None,
             ),
-            None if self.inputs.plan_path.is_none() => (
+            None if self.inputs.plan.is_none() => (
                 Verdict::Ready,
                 "the clean code builds and passes its tests".to_owned(),
                 None,
             ),
+            failure if self.is_advice() => decide_advice(&counts, failure),
             failure => decide(Results {
                 counts: &counts,
                 targets: &targets,
@@ -1157,11 +879,13 @@ impl Run {
             schema: 1,
             tool: concat!("saboteur ", env!("CARGO_PKG_VERSION")),
             changed_lines: self.subjects.iter().map(|s| s.touched.len()).sum(),
-            base: self.inputs.base,
-            head: self.inputs.head,
+            base: self.inputs.base.clone(),
+            head: self.inputs.head.clone(),
             commits: self.inputs.commits,
             config: crate::report::ConfigInfo::default(),
             plan: self.plan_info,
+            jobs: self.inputs.jobs,
+            tests: self.tests_shown,
             verdict,
             reason,
             failure,
@@ -1176,13 +900,39 @@ impl Run {
     }
 }
 
-fn left(deadline: Instant) -> Duration {
-    deadline.saturating_duration_since(Instant::now())
-}
-
-fn out_of_time(deadline: Instant) -> Result<()> {
-    if left(deadline).is_zero() {
-        return Err(Failure::new(Stage::Budget, "the total time ran out").into());
-    }
-    Ok(())
+/// Build the other clones, all at the same time. The first worker is already there.
+fn hire(
+    inputs: &Inputs,
+    subjects: &[Subject],
+    home: &Home,
+    crew: &Crew,
+    jobs: usize,
+    warm_up: bool,
+) -> Result<Vec<Worker>> {
+    let numbers: Vec<usize> = (1..jobs).collect();
+    let clock = crew.workers[0].clock;
+    let deadline = Instant::now() + clock.baseline_left;
+    let build = |number: &usize| {
+        let workspace = inputs.repo.workspace(home, &inputs.head, *number)?;
+        let mut worker = Worker::new(
+            Arc::clone(&inputs.config),
+            crew.interrupt.clone(),
+            workspace,
+            clock,
+            true,
+        )?;
+        worker.set_up(subjects, deadline)?;
+        worker.clock.baseline_left = left(deadline);
+        if warm_up {
+            // One file of each target compiles nearly everything. The clean runs that count come later, side by side.
+            let mut targets = BTreeSet::new();
+            for subject in subjects.iter().filter(|s| targets.insert(s.target)) {
+                worker.prove(subject)?;
+            }
+        }
+        Ok(worker)
+    };
+    let (workers, outcome) = spread(&numbers, jobs, &crew.interrupt, build);
+    outcome.map_err(|stop| explain(stop, jobs))?;
+    Ok(workers)
 }

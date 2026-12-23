@@ -10,6 +10,10 @@ name = "rust"
 # Skips `#[cfg(test)]` code and edits that only touch comments, and fills {package}, {cargo_target} and {module}.
 language = "rust"
 include = ["src/**/*.rs", "crates/*/src/**/*.rs"]
+# Only for `saboteur advise`. Tests inside a changed source file are shown too.
+tests = ["tests/**/*.rs", "crates/*/tests/**/*.rs"]
+# Tests need no debug information, and the build is faster without it.
+env = { CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_TEST_DEBUG = "0" }
 check = ["cargo", "check", "--quiet", "-p", "{package}", "{cargo_target}"]
 # A compiler error with a code comes from the mutant. A linker or network error does not, and blocks the run.
 check_rejects = 'error\[E\d+\]'

@@ -9,6 +9,8 @@ It works with any language, test runner and LLM through one config file, `sabote
 - [Guide for coding agents](https://raw.githubusercontent.com/minikin/saboteur/main/docs/agent-guide.md): install, set up, run, handle survivors, and what needs a person's approval. Start here
 - [README](https://raw.githubusercontent.com/minikin/saboteur/main/README.md): what it does, verdicts and exit codes, comparison with other tools
 - [Configuration](https://raw.githubusercontent.com/minikin/saboteur/main/docs/config.md): every key of `saboteur.toml`, with defaults
+- [Find gaps in your tests](https://raw.githubusercontent.com/minikin/saboteur/main/docs/advise.md): `saboteur advise`, where the LLM sees the tests
+- [Performance](https://raw.githubusercontent.com/minikin/saboteur/main/docs/performance.md): what takes time, and when `--jobs` helps
 - [Add a language](https://raw.githubusercontent.com/minikin/saboteur/main/docs/languages.md): `normalize` and `evidence` for a new language
 - [Write a generator](https://raw.githubusercontent.com/minikin/saboteur/main/docs/generators.md): the JSON that the LLM command reads and prints
 - [Run in CI without an LLM](https://raw.githubusercontent.com/minikin/saboteur/main/docs/ci.md): replay committed mutants

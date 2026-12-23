@@ -12,9 +12,7 @@ Saboteur and cargo-crap are required checks on its own pull requests.
 
 ### Added
 
+- `saboteur advise` shows the LLM your tests, and lists the bugs they miss. It never fails a change.
+- `--jobs` tests several mutants at once, each in its own clone. The default is 1.
+- Up to four calls to the generator run at the same time when a change needs more than one.
 - `saboteur guide` prints a guide for coding agents that matches the installed version and needs no network.
-
-### Fixed
-
-- An empty command in `setup`, `check` or `normalize` is now a config error with exit code 2. It used to be accepted, and a run that reached it ended in `BLOCKED`.
-- `{package}` now names the exact Cargo package. A dependency with the same name used to end the run in `BLOCKED`.

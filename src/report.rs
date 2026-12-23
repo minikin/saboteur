@@ -1,11 +1,12 @@
 //! The JSON report, and the dismissals a reviewer can pass in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::plan::Mutant;
 use crate::stop::{Failure, Result, Stop, internal};
 use crate::verdict::{Counts, TargetResult, Verdict};
 
@@ -18,6 +19,18 @@ pub enum Status {
     TimedOut,
     CheckFailed,
     Rejected,
+}
+
+impl Status {
+    /// The tests did not notice the mutant.
+    pub fn is_gap(self) -> bool {
+        matches!(self, Self::Survived | Self::NoTests)
+    }
+
+    /// Someone still has to look at it.
+    pub fn is_open(self) -> bool {
+        self.is_gap() || self == Self::TimedOut
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +50,25 @@ pub struct MutantResult {
     pub failed_tests: Vec<String>,
     pub check_ms: u64,
     pub test_ms: u64,
+}
+
+impl MutantResult {
+    pub fn new(mutant: &Mutant) -> Self {
+        Self {
+            id: String::new(),
+            file: mutant.file.clone(),
+            line: None,
+            status: Status::Rejected,
+            reject_reason: None,
+            dismissed: None,
+            search: mutant.search.clone(),
+            replace: mutant.replace.clone(),
+            rationale: mutant.rationale.clone(),
+            failed_tests: Vec::new(),
+            check_ms: 0,
+            test_ms: 0,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -65,6 +97,15 @@ pub struct Timing {
     pub total: u64,
 }
 
+/// What `advise` showed to the generator.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TestsShown {
+    pub shown: BTreeSet<String>,
+    /// Only the parts closest to the change fitted.
+    pub partly: BTreeSet<String>,
+    pub left_out: BTreeSet<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub schema: u32,
@@ -74,6 +115,9 @@ pub struct Report {
     pub commits: u64,
     pub config: ConfigInfo,
     pub plan: PlanInfo,
+    pub jobs: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tests: Option<TestsShown>,
     pub verdict: Verdict,
     pub reason: String,
     pub failure: Option<Failure>,

@@ -11,6 +11,10 @@ pub enum Verdict {
     NotApplicable,
     /// Only from the `baseline` command: the clean build and tests pass.
     Ready,
+    /// Only from `advise`: some mutants got past the tests.
+    Gaps,
+    /// Only from `advise`. It says nothing about bugs the generator did not think of.
+    NoGapsFound,
     Survivors,
     Timeout,
     Blocked,
@@ -19,7 +23,7 @@ pub enum Verdict {
 impl Verdict {
     pub fn exit_code(self) -> u8 {
         match self {
-            Self::Pass | Self::NotApplicable | Self::Ready => 0,
+            Self::Pass | Self::NotApplicable | Self::Ready | Self::Gaps | Self::NoGapsFound => 0,
             Self::Survivors => 1,
             Self::Timeout => 3,
             Self::Blocked => 4,
@@ -64,10 +68,13 @@ pub fn decide(results: Results<'_>) -> (Verdict, String, Option<Failure>) {
     } = results;
     let open = counts.survived + counts.no_tests;
     if open > 0 {
-        let reason = format!(
+        let mut reason = format!(
             "{} mutant(s) survived, {} had no test",
             counts.survived, counts.no_tests
         );
+        if counts.timed_out > 0 {
+            reason.push_str(&format!(", {} ran out of time", counts.timed_out));
+        }
         return (Verdict::Survivors, reason, failure);
     }
     if let Some(failure) = failure {
@@ -112,6 +119,45 @@ pub fn decide(results: Results<'_>) -> (Verdict, String, Option<Failure>) {
     )
 }
 
+/// `advise` never fails a change, but it also never calls a broken run a result.
+pub fn advice(
+    counts: &Counts,
+    failure: Option<Failure>,
+) -> (Verdict, String, Option<Failure>) {
+    let gaps = counts.survived + counts.no_tests;
+    let tested = gaps + counts.killed;
+    let failure = failure.or_else(|| {
+        (tested + counts.timed_out == 0)
+            .then(|| Failure::new(Stage::TooFewKills, "no mutant gave a clear result"))
+    });
+    let late = counts.timed_out;
+    let late_too = if late > 0 {
+        format!(", and {late} mutant(s) ran out of time")
+    } else {
+        String::new()
+    };
+    // A mutant that hangs is not caught and not missed, so silence about gaps would be wrong.
+    let failure = failure.or_else(|| {
+        (gaps == 0 && late > 0)
+            .then(|| Failure::new(Stage::Budget, format!("{late} mutant(s) ran out of time")))
+    });
+    match failure {
+        Some(failure) => (Verdict::Blocked, failure.message.clone(), Some(failure)),
+        None if gaps > 0 => (
+            Verdict::Gaps,
+            format!("the tests missed {gaps} of {tested} mutant(s){late_too}"),
+            None,
+        ),
+        None => (
+            Verdict::NoGapsFound,
+            format!(
+                "the tests caught all {tested} mutant(s), which does not prove that they are complete"
+            ),
+            None,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +187,62 @@ mod tests {
             prop_assert_eq!(verdict == Verdict::Survivors, survived + no_tests > 0);
             prop_assert_eq!(verdict.exit_code() == 0, matches!(verdict, Verdict::Pass | Verdict::NotApplicable));
             prop_assert!(verdict != Verdict::Blocked || reported.is_some());
+        }
+    }
+
+    #[test]
+    fn advice_names_what_is_missing_and_hides_nothing() {
+        for ((killed, survived, no_tests, timed_out), verdict, stage, says) in [
+            ((2, 0, 0, 0), Verdict::NoGapsFound, None, "all 2"),
+            ((1, 1, 1, 0), Verdict::Gaps, None, "missed 2 of 3 mutant(s)"),
+            ((0, 0, 1, 0), Verdict::Gaps, None, "missed 1 of 1"),
+            (
+                (0, 1, 0, 1),
+                Verdict::Gaps,
+                None,
+                "1 mutant(s) ran out of time",
+            ),
+            (
+                (1, 0, 0, 1),
+                Verdict::Blocked,
+                Some(Stage::Budget),
+                "1 mutant(s) ran out of time",
+            ),
+            (
+                (2, 0, 0, 1),
+                Verdict::Blocked,
+                Some(Stage::Budget),
+                "1 mutant(s) ran out of time",
+            ),
+            (
+                (0, 0, 0, 1),
+                Verdict::Blocked,
+                Some(Stage::Budget),
+                "1 mutant(s) ran out of time",
+            ),
+            (
+                (0, 0, 0, 0),
+                Verdict::Blocked,
+                Some(Stage::TooFewKills),
+                "no mutant",
+            ),
+        ] {
+            let counts = Counts {
+                killed,
+                survived,
+                no_tests,
+                timed_out,
+                ..Counts::default()
+            };
+            let (got, reason, failure) = advice(&counts, None);
+            assert_eq!(
+                (got, failure.map(|f| f.stage)),
+                (verdict, stage),
+                "{reason}"
+            );
+            assert!(reason.contains(says), "{reason}");
+            let (got, ..) = advice(&counts, Some(Failure::new(Stage::Test, "x")));
+            assert_eq!(got, Verdict::Blocked);
         }
     }
 }

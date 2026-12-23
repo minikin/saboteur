@@ -9,6 +9,8 @@ pub enum Stage {
     Diff,
     Uncovered,
     TooLarge,
+    /// `advise` has no test to show.
+    NoTestFiles,
     Generator,
     Check,
     Test,

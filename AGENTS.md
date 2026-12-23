@@ -10,6 +10,9 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Its rules apply to you. The two t
 | --- | --- |
 | `src/main.rs` | Command line, config lookup, exit codes |
 | `src/engine.rs` | One run from the diff to the report |
+| `src/crew.rs`, `src/worker.rs` | Parallel jobs, and one private clone with every command that runs in it |
+| `src/generator.rs` | Calls to the LLM command |
+| `src/advice.rs` | Which test code `advise` shows |
 | `src/plan.rs` | The prompt, and the saved mutants |
 | `src/verdict.rs`, `src/evidence.rs` | What counts as a kill and as a pass |
 | `src/config.rs` | `saboteur.toml` |

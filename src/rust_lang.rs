@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::str::FromStr;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -162,8 +162,12 @@ fn write_tokens(
             },
             other => out.push_str(&other.to_string()),
         }
-        out.push('\u{1f}');
         index += 1;
+        // `& &` takes a reference where `&&` stops early, so signs that touch stay together.
+        let touches = matches!(token, TokenTree::Punct(p) if p.spacing() == Spacing::Joint);
+        if !touches {
+            out.push('\u{1f}');
+        }
     }
 }
 

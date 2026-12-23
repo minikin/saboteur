@@ -91,6 +91,12 @@ The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` a
    saboteur check --base main --head HEAD --out report.json --plan plan.json
    ```
 
+5. Optional: ask what your tests miss. The LLM sees the tests this time, and the answer never fails a change. See [Find gaps in your tests](docs/advise.md):
+
+   ```sh
+   saboteur advise --base main --head HEAD --out advice.json --plan advice-plan.json
+   ```
+
 `--base` must be an ancestor of `--head`. Use `$(git merge-base main HEAD)` when main has moved on. The config is read from the base commit, so a change cannot loosen its own rules. Pass `--config` to use a file instead.
 
 | Exit | Verdict | Meaning |
@@ -98,6 +104,7 @@ The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` a
 | 0 | `PASS` | Enough mutants were killed and none is open |
 | 0 | `NOT_APPLICABLE` | No production code changed what runs |
 | 0 | `READY` | `baseline` only: the clean code builds and passes |
+| 0 | `GAPS`, `NO_GAPS_FOUND` | `advise` only: the tests missed a bug, or caught all bugs of this run |
 | 1 | `SURVIVORS` | The tests missed a mutant, or no test ran for it. Add a test |
 | 2 | | Bad arguments or config. There is no report |
 | 3 | `TIMEOUT` | A mutant made the tests hang |
@@ -109,7 +116,8 @@ The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` a
 - Every changed file must match a target or an `ignore` rule. A forgotten folder blocks the run.
 - Only outcomes listed in the config count. An unknown exit code blocks the run.
 - Mutants are saved in the plan file. A retry replays them without a new LLM call, and a survivor stays until a test kills it.
-- The LLM sees only the changed code around the diff. It runs in an empty folder and never sees the tests, except for tests inside a source file when the language has no built-in support.
+- In `check`, the LLM sees only the changed code around the diff. It runs in an empty folder and never sees the tests, except for tests inside a source file when the language has no built-in support.
+- `advise` shows the tests on purpose, and its mutants never count in a `check`.
 - Your repository is not changed. The work happens in a private clone in the cache folder.
 
 ## Safety
@@ -122,6 +130,8 @@ Saboteur runs on Linux and macOS. Windows is not supported.
 
 - [Guide for coding agents](docs/agent-guide.md): the whole way from install to verdict, also printed by `saboteur guide`
 - [Configuration](docs/config.md): every key of `saboteur.toml`, with defaults
+- [Find gaps in your tests](docs/advise.md): `saboteur advise`, where the LLM sees the tests
+- [Performance](docs/performance.md): what takes time, and when `--jobs` helps
 - [Add a language](docs/languages.md)
 - [Write a generator](docs/generators.md): the JSON your LLM command reads and prints
 - [Run in CI without an LLM](docs/ci.md): commit the mutants, and CI needs no key

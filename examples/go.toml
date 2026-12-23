@@ -8,6 +8,8 @@ pass_env = ["HOME", "PATH"]
 [[target]]
 name = "go"
 include = ["**/*.go"]
+# Only for `saboteur advise`.
+tests = ["**/*_test.go"]
 check = ["go", "vet", "./..."]
 check_rejects = 'vet: .*\.go:\d+'
 normalize = ["gofmt", "-s"]

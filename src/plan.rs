@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lines::{Lines, split};
 use crate::repo::sha256;
+use crate::stop::Stop;
 
 pub const PROMPT_VERSION: u32 = 1;
 const CONTEXT_LINES: usize = 20;
@@ -37,9 +38,20 @@ pub struct SavedFile {
     pub mutants: Vec<SavedMutant>,
 }
 
+/// The command that asked for the mutants. Advice is written with the tests in view, so it must never count in a check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Check,
+    Advise,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Plan {
     pub schema: u32,
+    #[serde(default)]
+    pub kind: Kind,
     #[serde(default)]
     pub generator: String,
     pub files: BTreeMap<String, SavedFile>,
@@ -47,15 +59,27 @@ pub struct Plan {
 
 impl Plan {
     /// A plan that cannot be read is not used, which costs a generator call but never a wrong verdict.
-    pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
+    /// The plan of the other command is refused, and not overwritten.
+    pub fn load(
+        path: &Path,
+        kind: Kind,
+    ) -> Result<Self, Stop> {
+        let plan = std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
             .filter(|plan| plan.schema == 1)
             .unwrap_or(Self {
                 schema: 1,
+                kind,
                 ..Self::default()
-            })
+            });
+        if plan.kind != kind {
+            return Err(Stop::Usage(format!(
+                "--plan {} was made by the other command, check and advise need their own files",
+                path.display()
+            )));
+        }
+        Ok(plan)
     }
 }
 
@@ -65,6 +89,26 @@ pub fn mutant_id(
     head_text: &str,
 ) -> String {
     sha256(&[&mutant.file, head_text, &mutant.search, &mutant.replace].map(str::as_bytes))
+}
+
+/// Models often answer with `\n`. The file decides which line ending is right.
+fn in_line_endings_of(
+    text: &str,
+    mutant: &Mutant,
+) -> (String, String) {
+    let (mut search, mut replace) = (mutant.search.clone(), mutant.replace.clone());
+    // Without its last line break, the edit would join two lines.
+    if search.ends_with('\n') && !replace.ends_with('\n') && !replace.is_empty() {
+        replace.push('\n');
+    }
+    if text.contains("\r\n") {
+        let adapt = |part: &str| part.replace("\r\n", "\n").replace('\n', "\r\n");
+        replace = adapt(&replace);
+        if !search.contains('\r') {
+            search = adapt(&search);
+        }
+    }
+    (search, replace)
 }
 
 /// Apply an exact edit. The text must occur once, so there is never a guess about the place.
@@ -84,19 +128,7 @@ pub fn apply(
     {
         return Err("too_large");
     }
-    // Models answer with `\n`. The file decides which line ending is right.
-    let crlf = text.contains("\r\n") && !mutant.search.contains('\r');
-    let adapt = |part: &str| {
-        if crlf {
-            part.replace('\n', "\r\n")
-        } else {
-            part.to_owned()
-        }
-    };
-    let (search, mut replace) = (adapt(&mutant.search), adapt(&mutant.replace));
-    if search.ends_with('\n') && !replace.ends_with('\n') && !replace.is_empty() {
-        replace.push_str(if crlf { "\r\n" } else { "\n" });
-    }
+    let (search, replace) = in_line_endings_of(text, mutant);
     let at = text.find(&search).ok_or("search_not_found")?;
     let step = text[at..].chars().next().map_or(1, char::len_utf8);
     if text[at + step..].contains(&search) {
@@ -212,10 +244,17 @@ pub struct Response {
     pub mutants: Vec<Mutant>,
 }
 
-const TASK: &str = "\
+const INTRO: &str = "\
 You write mutants for mutation testing. Each mutant is one small, realistic bug in the changed code below. A good test \
-suite must fail on it. The tests are hidden from you on purpose.
+suite must fail on it. ";
 
+const HIDDEN_TESTS: &str = "The tests are hidden from you on purpose.";
+
+const SHOWN_TESTS: &str = "\
+The existing tests are listed at the end, after CODE. Read them and write bugs that they do NOT catch: every existing \
+test must still pass, but the behavior for a real user must be wrong. Say in `rationale` which input goes wrong and how.";
+
+const TASK: &str = "\n\n\
 Good mutants change what the code does for some input:
 - a check, permission or early return that is skipped
 - a condition or boundary that is slightly wrong
@@ -237,9 +276,16 @@ pub fn request(
     hints: &[String],
     tried: &[&Mutant],
     max_mutants: usize,
+    tests: Option<&str>,
 ) -> Request {
-    let mut prompt =
-        format!("{TASK}- Return up to {max_mutants} mutants, each with a different kind of bug.\n");
+    let about_tests = if tests.is_some() {
+        SHOWN_TESTS
+    } else {
+        HIDDEN_TESTS
+    };
+    let mut prompt = format!(
+        "{INTRO}{about_tests}{TASK}- Return up to {max_mutants} mutants, each with a different kind of bug.\n"
+    );
     for hint in hints {
         prompt.push_str(&format!("- {hint}\n"));
     }
@@ -257,6 +303,11 @@ pub fn request(
          [{\"file\": \"\", \"search\": \"\", \"replace\": \"\", \"rationale\": \"one sentence\"}]}\n\n",
     );
     prompt.extend(batch.iter().map(|segment| segment.text.as_str()));
+    if let Some(tests) = tests {
+        prompt.push_str(&format!(
+            "=== EXISTING TESTS (read only, never mutate them) ===\n{tests}=== END OF TESTS ===\n"
+        ));
+    }
     let text = serde_json::json!({"type": "string"});
     Request {
         schema: 1,
@@ -310,6 +361,18 @@ mod tests {
         );
         assert_eq!(apply(&edit("a\n", "x"), "a\nb\n"), Ok(("x\nb\n".into(), 1)));
         assert_eq!(apply(&edit("a\n", ""), "a\nb\n"), Ok(("b\n".into(), 1)));
+    }
+
+    #[test]
+    fn an_answer_with_mixed_line_endings_follows_the_file() {
+        assert_eq!(
+            apply(&edit("a", "x\r\ny"), "a\r\nb\r\n"),
+            Ok(("x\r\ny\r\nb\r\n".into(), 1))
+        );
+        assert_eq!(
+            apply(&edit("a\r\nb", "x\ny"), "a\r\nb\r\n"),
+            Ok(("x\r\ny\r\n".into(), 1))
+        );
     }
 
     #[test]

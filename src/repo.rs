@@ -175,6 +175,21 @@ impl Repo {
         Ok(changes)
     }
 
+    /// Every regular file at a commit.
+    pub fn files(
+        &self,
+        commit: &str,
+    ) -> Result<Vec<String>> {
+        let raw = self.git(&["ls-tree", "-r", "-z", commit])?;
+        // Paths that are not UTF-8 cannot match a pattern in the config.
+        Ok(raw
+            .split(|byte| *byte == 0)
+            .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once('\t'))
+            .filter(|(meta, _)| meta.starts_with("100"))
+            .map(|(_, path)| path.to_owned())
+            .collect())
+    }
+
     pub fn blob(
         &self,
         id: &str,
@@ -191,34 +206,51 @@ impl Repo {
             .ok()
     }
 
-    /// Check out `head` in this repository's private clone. The lock lives as long as the returned value.
-    pub fn workspace(
+    /// This repository's place in the cache. The lock lives as long as the returned value.
+    pub fn home(
         &self,
         cache: &Path,
-        head: &str,
         wait: Duration,
-    ) -> Result<Workspace> {
+    ) -> Result<Home> {
         let common =
             line(&self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
-        let home = cache.join(&sha256(&[common.as_bytes()])[..16]);
+        let dir = cache.join(&sha256(&[common.as_bytes()])[..16]);
         let io = |e| internal("cache folder", e);
-        fs::create_dir_all(&home).map_err(io)?;
-        let lock = File::create(home.join("lock")).map_err(io)?;
+        fs::create_dir_all(&dir).map_err(io)?;
+        let lock = File::create(dir.join("lock")).map_err(io)?;
         self.acquire(&lock, wait)?;
-        let workspace = Workspace {
-            root: home.join("clone"),
-            state: home.join("setup"),
+        Ok(Home {
+            dir,
+            objects: Path::new(&common).join("objects"),
             _lock: lock,
+        })
+    }
+
+    /// Check out `head` in one of the private clones. Only one worker may use a number at a time.
+    pub fn workspace(
+        &self,
+        home: &Home,
+        head: &str,
+        number: usize,
+    ) -> Result<Workspace> {
+        let place = |name: &str| match number {
+            0 => home.dir.join(name),
+            _ => home.dir.join(format!("{name}-{number}")),
         };
-        let objects = Path::new(&common).join("objects");
-        if self.check_out(&workspace, &objects, head).is_err() {
+        let workspace = Workspace {
+            root: place("clone"),
+            state: place("setup"),
+            build: place("build"),
+        };
+        let io = |e| internal("cache folder", e);
+        if self.check_out(&workspace, &home.objects, head).is_err() {
             // The clone can be damaged by a power cut. It holds nothing that cannot be rebuilt.
             for dir in [&workspace.root, &workspace.state] {
                 if dir.exists() {
                     fs::remove_dir_all(dir).map_err(io)?;
                 }
             }
-            self.check_out(&workspace, &objects, head)?;
+            self.check_out(&workspace, &home.objects, head)?;
         }
         Ok(workspace)
     }
@@ -279,11 +311,18 @@ impl Repo {
     }
 }
 
+pub struct Home {
+    dir: PathBuf,
+    objects: PathBuf,
+    _lock: File,
+}
+
 pub struct Workspace {
     pub root: PathBuf,
     /// One file per finished setup command.
     pub state: PathBuf,
-    _lock: File,
+    /// Outside the clone, so `git clean` leaves it alone.
+    pub build: PathBuf,
 }
 
 #[cfg(test)]

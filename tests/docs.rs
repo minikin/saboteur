@@ -154,7 +154,9 @@ fn commands_and_options_in_the_documentation_exist() {
     }
     assert_eq!(
         seen,
-        ["baseline", "check", "guide"].map(str::to_owned).into()
+        ["advise", "baseline", "check", "guide"]
+            .map(str::to_owned)
+            .into()
     );
 }
 

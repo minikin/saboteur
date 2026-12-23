@@ -1,9 +1,12 @@
 //! Mutation testing on a git diff. An external command writes the mutants, the project's own commands judge them.
 
+mod advice;
 mod config;
+mod crew;
 mod engine;
 mod evidence;
 mod exec;
+mod generator;
 mod lines;
 mod plan;
 mod repo;
@@ -11,16 +14,19 @@ mod report;
 mod rust_lang;
 mod stop;
 mod verdict;
+mod worker;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 
 use crate::config::{Config, FILE_NAME};
 use crate::engine::{Inputs, Run};
 use crate::exec::Interrupt;
+use crate::plan::Kind;
 use crate::repo::{Repo, sha256};
 use crate::report::{ConfigInfo, Report, read_dismissals, write_json};
 use crate::stop::{Result, Stop};
@@ -28,9 +34,9 @@ use crate::verdict::Verdict;
 
 const GUIDE: &str = include_str!("../docs/agent-guide.md");
 
-/// Exit codes: 0 pass, not applicable or ready. 1 survivors. 2 bad arguments or config. 3 out of time. 4 blocked.
+/// Exit codes: 0 pass, not applicable, ready or finished advice. 1 survivors. 2 bad arguments or config. 3 out of time. 4 blocked.
 #[derive(Parser)]
-#[command(version, about, long_about = None, after_help = "Exit codes: 0 pass, not applicable or ready. 1 survivors. \
+#[command(version, about, long_about = None, after_help = "Exit codes: 0 pass, not applicable, ready or finished advice. 1 survivors. \
     2 bad arguments or config, no report. 3 out of time. 4 blocked.")]
 struct Cli {
     #[command(subcommand)]
@@ -51,6 +57,14 @@ enum Command {
         /// Mutants, or a whole diff, that a reviewer marked as having nothing to test
         #[arg(long)]
         dismissals: Option<PathBuf>,
+    },
+    /// Show the tests to the generator and list the bugs they miss. It never fails a change
+    Advise {
+        #[command(flatten)]
+        common: Common,
+        /// Mutants to reuse, in a file of its own. Created or updated by the run. Delete it to get new ideas
+        #[arg(long)]
+        plan: PathBuf,
     },
     /// Print the guide for coding agents. It needs no network and matches this version
     Guide,
@@ -75,6 +89,9 @@ struct Common {
     /// Private clones and warm builds [default: the user's cache folder]
     #[arg(long, env = "SABOTEUR_CACHE")]
     cache_dir: Option<PathBuf>,
+    /// Mutants to test at the same time, each in its own clone. Only for tests that can run side by side
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=64))]
+    jobs: u8,
 }
 
 fn main() -> ExitCode {
@@ -84,7 +101,8 @@ fn main() -> ExitCode {
             common,
             plan,
             dismissals,
-        } => (common, Some(plan), dismissals),
+        } => (common, Some((Kind::Check, plan)), dismissals),
+        Command::Advise { common, plan } => (common, Some((Kind::Advise, plan)), None),
         Command::Guide => return print_guide(),
     };
     let out = common.out.clone();
@@ -99,7 +117,12 @@ fn main() -> ExitCode {
         .and_then(|report| write_json(&out, &report).map(|()| report))
     {
         Ok(report) => {
-            println!("{:?}: {}", report.verdict, report.reason);
+            let mut text = format!("{:?}: {}\n", report.verdict, report.reason);
+            if report.verdict == Verdict::Gaps {
+                text.push_str(&gaps(&report));
+            }
+            // The report is written, so a reader that went away changes nothing.
+            let _ = print(&text);
             ExitCode::from(report.verdict.exit_code())
         },
         Err(Stop::Usage(message)) => {
@@ -113,24 +136,41 @@ fn main() -> ExitCode {
     }
 }
 
-fn print_guide() -> ExitCode {
+fn gaps(report: &Report) -> String {
+    let mut out = String::new();
+    for gap in report.mutants.iter().filter(|m| m.status.is_gap()) {
+        let line = gap.line.unwrap_or_default();
+        out.push_str(&format!("\n{}:{line}: {}\n", gap.file, gap.rationale));
+        for (sign, text) in [("-", &gap.search), ("+", &gap.replace)] {
+            out.extend(text.lines().map(|line| format!("  {sign} {line}\n")));
+        }
+    }
+    out
+}
+
+/// A reader such as `head` closes the pipe when it has enough, and that is not an error.
+fn print(text: &str) -> std::io::Result<()> {
     let mut stdout = std::io::stdout().lock();
     match stdout
-        .write_all(GUIDE.as_bytes())
+        .write_all(text.as_bytes())
         .and_then(|()| stdout.flush())
     {
-        // A reader such as `head` closes the pipe when it has enough.
-        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
-            eprintln!("error: cannot print the guide: {error}");
-            ExitCode::from(Verdict::Blocked.exit_code())
-        },
-        _ => ExitCode::SUCCESS,
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(error),
+        _ => Ok(()),
     }
+}
+
+fn print_guide() -> ExitCode {
+    if let Err(error) = print(GUIDE) {
+        eprintln!("error: cannot print the guide: {error}");
+        return ExitCode::from(Verdict::Blocked.exit_code());
+    }
+    ExitCode::SUCCESS
 }
 
 fn run(
     common: Common,
-    plan_path: Option<PathBuf>,
+    plan: Option<(Kind, PathBuf)>,
     dismissals: Option<&Path>,
 ) -> Result<Report> {
     let interrupt = Interrupt::install()?;
@@ -141,7 +181,7 @@ fn run(
     let (config, config_info) = read_config(&repo, &base, common.config.as_deref())?;
     let cache = common.cache_dir.map_or_else(default_cache, Ok)?;
     let inputs = Inputs {
-        config,
+        config: Arc::new(config),
         dismissals: dismissals
             .map(read_dismissals)
             .transpose()?
@@ -152,7 +192,8 @@ fn run(
         commits,
         cache: std::path::absolute(cache).map_err(|e| Stop::Usage(format!("--cache-dir: {e}")))?,
         interrupt,
-        plan_path,
+        jobs: usize::from(common.jobs),
+        plan,
     };
     let mut report = Run::new(inputs).execute()?;
     report.config = config_info;

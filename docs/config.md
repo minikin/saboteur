@@ -12,6 +12,7 @@ total_secs = 1500                   # everything after that
 mutant_floor_secs = 60              # a mutant's tests get 3 times the clean run, and at least this
 min_killed = 2                      # for each target, or fewer when fewer lines changed
 prompt_bytes = 26000
+test_bytes = 60000                  # only for `advise`: the most test code in one request
 mutants_per_call = 5
 max_generator_calls = 12
 
@@ -32,6 +33,9 @@ normalize = ["..."]                 # optional, reads code on stdin and prints i
 test = [["..."], ["..."]]           # run in order until one fails
 evidence = { format = "exit-code", killed = [1], no_tests = [5] }
 prompt_hints = ["One sentence about this code base"]
+tests = ["tests/**/*.ts"]           # only for `advise`: test files it may show to the LLM
 ```
 
 Placeholders in `check`, `test` and `normalize`: `{file}` (relative to `root`), `{loader}` (the file extension) and `{report}` (a path for the test report, only in `test`). With `language = "rust"` also `{package}`, `{cargo_target}` and `{module}`. `{package}` is an exact Cargo package ID with a path, not a plain name, so use it only as the value of `-p`.
+
+With `--jobs` above 1, saboteur sets `TMPDIR` for every command of a target, and `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` when `language = "rust"`. These win over `env`. See [Performance](performance.md).

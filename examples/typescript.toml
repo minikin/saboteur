@@ -8,6 +8,8 @@ pass_env = ["HOME", "PATH"]
 [[target]]
 name = "web"
 include = ["src/**/*.{ts,tsx}"]
+# Only for `saboteur advise`.
+tests = ["**/*.test.{ts,tsx}"]
 # Runs again only when an input changes.
 setup = [{ run = ["npm", "ci"], inputs = ["package-lock.json"] }]
 check = ["npx", "tsc", "--noEmit", "--pretty", "false"]
