@@ -950,3 +950,41 @@ fn a_hanging_mutant_ends_with_the_total_time() {
     assert_eq!(lab.check_with(&config).0, 3);
     assert!(started.elapsed().as_secs() < 30);
 }
+
+/// Cargo refuses `-p name` when a dependency has the same name as the package under test.
+#[test]
+fn a_dependency_with_the_same_name_does_not_hide_the_package() {
+    let lab = Lab::new();
+    for dir in ["krate/src", "old/src"] {
+        fs::create_dir_all(lab.repo().join(dir)).unwrap();
+    }
+    lab.write(
+        "krate/Cargo.toml",
+        "[package]\nname = \"same\"\nversion = \"0.2.0\"\nedition = \"2021\"\n\
+         [dev-dependencies]\nold = { package = \"same\", path = \"../old\" }\n[workspace]\n",
+    );
+    lab.write(
+        "old/Cargo.toml",
+        "[package]\nname = \"same\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    lab.write("old/src/lib.rs", "");
+    lab.write("krate/src/lib.rs", "pub fn a() -> u8 { 1 }\n");
+    lab.write(".gitignore", "target\nCargo.lock\n");
+    let config = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let target = "\n[[target]]\nname = \"rust\"\nroot = \"krate\"\nlanguage = \"rust\"\ninclude = [\"src/*.rs\"]\n\
+        test = [[\"cargo\", \"test\", \"--quiet\", \"--offline\", \"-p\", \"{package}\", \"--lib\"]]\n\
+        evidence = { format = \"exit-code\", killed = [101] }\n";
+    lab.write("saboteur.toml", &(config + target));
+    lab.commit();
+    lab.write(
+        "krate/src/lib.rs",
+        "pub fn a() -> u8 { 2 }\n#[cfg(test)]\nmod t { #[test] fn z() { assert_eq!(super::a(), 2) } }\n",
+    );
+    lab.commit();
+    lab.generator(&answer(&[
+        json!({"file": "krate/src/lib.rs", "search": "{ 2 }", "replace": "{ 3 }"}),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["counts"]["killed"], 1);
+}

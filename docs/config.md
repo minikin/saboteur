@@ -34,4 +34,4 @@ evidence = { format = "exit-code", killed = [1], no_tests = [5] }
 prompt_hints = ["One sentence about this code base"]
 ```
 
-Placeholders in `check`, `test` and `normalize`: `{file}` (relative to `root`), `{loader}` (the file extension) and `{report}` (a path for the test report, only in `test`). With `language = "rust"` also `{package}`, `{cargo_target}` and `{module}`.
+Placeholders in `check`, `test` and `normalize`: `{file}` (relative to `root`), `{loader}` (the file extension) and `{report}` (a path for the test report, only in `test`). With `language = "rust"` also `{package}`, `{cargo_target}` and `{module}`. `{package}` is an exact Cargo package ID with a path, not a plain name, so use it only as the value of `-p`.

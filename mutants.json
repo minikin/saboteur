@@ -2,49 +2,42 @@
   "schema": 1,
   "generator": "claude-sonnet-5-6",
   "files": {
-    "src/config.rs": {
-      "key": "4771cf972c7841b2dc0065e2fa39cd3498d2913cd0a9551b93ace84381cf7686",
+    "src/rust_lang.rs": {
+      "key": "d2b97e7eb414c103fd20e6197a35fcf04a203ae6adc81d411857a01e105d1ff4",
       "mutants": [
         {
-          "file": "src/config.rs",
-          "search": "if self.test.is_empty() {",
-          "replace": "if self.test.is_empty() && self.check.is_none() {",
-          "rationale": "A target with no test commands is accepted when it has a check command.",
+          "file": "src/rust_lang.rs",
+          "search": "            package: package_spec(dir, package)?,",
+          "replace": "            package: package.to_owned(),",
+          "rationale": "The package is passed to Cargo by bare name, so a same-named dependency makes it ambiguous.",
           "open": false
         },
         {
-          "file": "src/config.rs",
-          "search": "        setup.chain(check).chain(normalize).chain(test)",
-          "replace": "        check.chain(normalize).chain(test)",
-          "rationale": "Setup commands are left out, so an empty setup.run command is accepted.",
+          "file": "src/rust_lang.rs",
+          "search": "    let dir = std::fs::canonicalize(dir).map_err(|e| format!(\"{}: {e}\", dir.display()))?;",
+          "replace": "    let dir = dir.to_path_buf();",
+          "rationale": "The canonicalization step is lost, so a path through a symlink does not match Cargo's real path.",
           "open": false
         },
         {
-          "file": "src/config.rs",
-          "search": "        let normalize = self.normalize.iter().map(|c| (\"normalize\", c));",
-          "replace": "        let normalize = self.normalize.iter().take(0).map(|c| (\"normalize\", c));",
-          "rationale": "Normalize commands are never validated, so an empty one passes.",
+          "file": "src/rust_lang.rs",
+          "search": "        if byte.is_ascii_graphic() && !b\"\\\"#%<>?\\\\`{}\".contains(byte) {",
+          "replace": "        if byte.is_ascii_graphic() && !b\"\\\"#<>?\\\\`{}\".contains(byte) {",
+          "rationale": "A literal percent sign in the path is not escaped, so it is decoded as a different path.",
           "open": false
         },
         {
-          "file": "src/config.rs",
-          "search": "        let test = self.test.iter().map(|c| (\"test\", c));",
-          "replace": "        let test = self.test.iter().take(1).map(|c| (\"test\", c));",
-          "rationale": "Only the first test command is checked for emptiness.",
+          "file": "src/rust_lang.rs",
+          "search": "        if byte.is_ascii_graphic() && !b\"\\\"#%<>?\\\\`{}\".contains(byte) {",
+          "replace": "        if byte.is_ascii() && !b\"\\\"#%<>?\\\\`{}\".contains(byte) {",
+          "rationale": "Spaces and control characters are copied unescaped into the package URL.",
           "open": false
         },
         {
-          "file": "src/config.rs",
-          "search": "        if let Some((key, _)) = self.commands().find(|(_, command)| command.is_empty()) {",
-          "replace": "        if let Some((key, _)) = self.commands().next().filter(|(_, command)| command.is_empty()) {",
-          "rationale": "Only the first configured command of the whole chain is inspected.",
-          "open": false
-        },
-        {
-          "file": "src/config.rs",
-          "search": "        let check = self.check.iter().map(|c| (\"check\", c));",
-          "replace": "        let check = self.check.iter().filter(|c| !c.is_empty()).map(|c| (\"check\", c));",
-          "rationale": "An empty check command is filtered out before validation and therefore accepted.",
+          "file": "src/rust_lang.rs",
+          "search": "            spec.push_str(&format!(\"%{byte:02X}\"));",
+          "replace": "            spec.push_str(&format!(\"%{byte:X}\"));",
+          "rationale": "Bytes below 0x10, such as tab or newline, get a one-digit escape that is not valid percent encoding.",
           "open": false
         }
       ]
