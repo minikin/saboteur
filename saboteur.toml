@@ -3,7 +3,7 @@ schema = 1
 ignore = [
   "**/*.md", "tests/**", "examples/**", "scripts/**", "fuzz/**", ".github/**", "mutants.json",
   "Cargo.toml", "Cargo.lock", "saboteur.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml",
-  "Justfile", "LICENSE", "llms.txt", ".gitignore",
+  "Justfile", "LICENSE", "llms.txt", ".gitignore", ".config/nextest.toml",
 ]
 
 # Every mutant that lives costs a full test run.
