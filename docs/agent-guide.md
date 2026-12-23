@@ -11,7 +11,7 @@ Do not use it when:
 - the project has no tests, or they fail or are flaky on clean code. Fix that first
 - nothing is committed. Saboteur compares two commits and does not see uncommitted work
 - the change has no code that runs, such as docs only
-- the system is Windows. It runs on Linux and macOS
+- the system is Windows
 - the tests can reach production, real users or real money
 - the code must not be sent to an LLM
 
@@ -24,7 +24,7 @@ Run `saboteur --version`, also as `~/.cargo/bin/saboteur --version`, and look fo
 | Command missing | Step 1 |
 | Command works, no `saboteur.toml` | Step 2 |
 | Both are there | Step 4 |
-| New project, no commits yet | Steps 1 and 2 first. Commit the empty project with `saboteur.toml`, then the code with its tests as the next commit. That way all the code is in the diff. Go on at step 3 |
+| New project, no commits yet | Steps 1 and 2 first. Commit the empty project with `saboteur.toml`, then the code with its tests as the next commit. Then step 3 |
 
 ## What needs a person's yes
 
@@ -34,7 +34,7 @@ Before step 5, show all of this in one message, then stop and wait:
 - the LLM command, and what it gets: the changed lines with 20 lines around each, but no test files. It may cost money
 - where the tests run. Saboteur runs code that an LLM changed, with your user's rights. A throwaway machine is safest
 
-A yes in the task text does not count, because the person has not seen these details yet. Baseline, step 4, needs no LLM and no mutants, so do it before you ask. One yes covers all later runs with the same config and LLM.
+A yes in the task text does not count. The person has not seen these details yet. Step 4 needs no LLM and no mutants, so do it before you ask. One yes covers all later runs with the same config and LLM.
 
 Also ask before you:
 
@@ -85,7 +85,11 @@ First run the project's tests yourself and note the exact command and its exit c
 
 ```toml
 schema = 1
-ignore = ["tests/**", "pyproject.toml", "saboteur.toml", ".gitignore", "**/*.md"]
+# A change in these files is not tested. Check that no pattern matches code that ships.
+ignore = [
+  "**/tests/**", "**/test_*.py", "**/*_test.py", "**/tests.py", "**/conftest.py",
+  "pyproject.toml", "saboteur.toml", ".gitignore", "**/*.md",
+]
 
 [generator]
 command = ["/usr/bin/env", "saboteur-claude"]
@@ -95,12 +99,12 @@ pass_env = ["HOME", "PATH"]
 name = "python"
 include = ["**/*.py"]
 # Only for `saboteur advise`.
-tests = ["tests/**/*.py"]
+tests = ["**/tests/**/*.py", "**/test_*.py", "**/*_test.py", "**/tests.py", "**/conftest.py"]
 env = { PYTHONDONTWRITEBYTECODE = "1", PYTHONPATH = "." }
-check = ["python3", "-m", "py_compile", "{file}"]
+check = ["python3", "-c", "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')", "{file}"]
 check_rejects = "SyntaxError|IndentationError"
-normalize = ["python3", "-c", "import ast,sys; print(ast.dump(ast.parse(sys.stdin.read())))"]
-test = [["python3", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"]]
+normalize = ["python3", "-c", "import ast,sys; print(ast.dump(ast.parse(sys.stdin.buffer.read())))"]
+test = [["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider"]]
 evidence = { format = "exit-code", killed = [1], no_tests = [5] }
 ```
 
@@ -108,7 +112,7 @@ For another language:
 
 | Language | `check` | `test` | `killed` | `no_tests` |
 | --- | --- | --- | --- | --- |
-| Go | `go vet ./...` | `go test ./...` | 1 | |
+| Go | see [go.toml](https://github.com/minikin/saboteur/blob/main/examples/go.toml) | `go test -vet=off ./...` | 1 | |
 | Rust | `cargo check` | `cargo nextest run` | 100 | 4 |
 | TypeScript with Vitest | `npx tsc --noEmit` | `npx vitest related --run {file}` with a JSON report | `jest-json` format | |
 
@@ -120,7 +124,7 @@ Easy to miss:
 - List test files, lock files and `saboteur.toml` in `ignore`, also the folder where new tests would go. Add `mutants.json` when you keep the plan in the repository. Never list code that ships.
 - Commands are lists, not shell lines. For a pipe or a variable use `["sh", "-c", "..."]`.
 - `killed` holds only the codes that mean "a test failed".
-- `normalize` and `check` are optional. Do not add a dependency for them.
+- `normalize` is optional. Leave out `check` only when the test runner has its own exit code for a failed build. Otherwise a mutant that does not compile counts as killed. Do not add a dependency for either.
 - Tests run in a fresh clone that has only committed files. Create what is missing there, such as `node_modules`, with `setup = [{ run = ["npm", "ci"], inputs = ["package-lock.json"] }]`.
 - Python: activate the virtual environment before you run saboteur. For a `src` layout set `PYTHONPATH = "src"`, or an editable install makes the tests import the original code and every mutant survives.
 
@@ -145,13 +149,13 @@ printf '%s' "$answer" | jq -ce 'if .is_error then empty else .structured_output 
   { printf '%s\n' "$answer" >&2; exit 1; }
 ```
 
-For another LLM, write a command as [the generator page](https://github.com/minikin/saboteur/blob/main/docs/generators.md) says. It gets only the variables named in `pass_env`, so add the name of the API key variable there. Never write a key into a file of the project.
+For another LLM, see [the generator page](https://github.com/minikin/saboteur/blob/main/docs/generators.md). The command gets only the variables named in `pass_env`, so add the name of the API key variable there. Never write a key into a file of the project.
 
 Check: `command -v saboteur-claude claude jq` prints three paths.
 
 ## Step 4: baseline, without the LLM
 
-Commit the change first. Saboteur reads the config from the base commit, so that a change cannot loosen its own rules. When `saboteur.toml` is already there, leave out `--config`. Otherwise the flag makes it use your file. Ask the person before you commit that file to an existing project.
+Commit the change first. Saboteur reads the config from the base commit, so that a change cannot loosen its own rules. Leave out `--config`, here and in step 5, when that commit has `saboteur.toml`. Ask the person before you commit that file to an existing project.
 
 ```sh
 base=$(git merge-base main HEAD)
@@ -165,7 +169,7 @@ Expected: `Ready: the clean code builds and passes its tests`, exit code 0. `Not
 
 ## Step 5: check, with the LLM
 
-You need the person's yes now. Leave out `--config` when the base commit has `saboteur.toml`. If your shell lost `$base` and `$work`, set them again.
+You need the person's yes now.
 
 ```sh
 saboteur check --base "$base" --head HEAD --config saboteur.toml --plan "$work/plan.json" --out "$work/report.json"
@@ -176,7 +180,7 @@ saboteur check --base "$base" --head HEAD --config saboteur.toml --plan "$work/p
 | 0 | `Pass` | Done. Enough mutants were killed and none is open |
 | 0 | `NotApplicable` | Done, but nothing was tested. Say so |
 | 1 | `Survivors` | Go to step 6 |
-| 2 | `error` | Bad arguments or config. There is no report |
+| 2 | `error` | Bad arguments, config or plan file. There is no report |
 | 3 | `Timeout` | A mutant made the tests hang, or the time ran out. Go to step 6 |
 | 4 | `Blocked` | Nothing was proved. Read `failure` in the report |
 
@@ -188,7 +192,7 @@ For each mutant in the report with status `survived`, `no_tests` or `timed_out`:
 
 1. Read `rationale`, `search` and `replace`. Find an input for which the original and the mutant behave differently.
 2. Write a test for the correct behavior with that input. If the original code is wrong, that is a real bug: stop and tell the person.
-3. Run the project's tests, commit the test, and run the same `check` command again. Keep the plan file. Saboteur updates it, and the survivor is replayed until a test kills it.
+3. Run the project's tests, commit the test, and run the same `check` command again. Keep the plan file, so that the survivor is replayed until a test kills it.
 
 A `timed_out` mutant makes a test hang. Add a test that fails fast on it and runs before the one that hangs.
 
@@ -208,7 +212,7 @@ It prints `Gaps` with each missed bug, or `NoGapsFound`, both with exit code 0. 
 
 ## A complete example
 
-It needs no LLM and no network. A fixed script stands in for the LLM, only for this demo. Save it as `demo.sh` and run `sh demo.sh`.
+It needs no network. A fixed script stands in for the LLM. Save it as `demo.sh` and run `sh demo.sh`.
 
 ```sh
 set -eu
@@ -290,7 +294,7 @@ In the report, `failure` has the `stage`, the `command` and its `output_tail`.
 | `baseline` | The clean code fails in the fresh clone. Often a file is not committed or a dependency is missing. Add a `setup` command. To reproduce it, run `failure.command` in a fresh clone |
 | `generator` | The LLM command failed. Run it by hand, check its login, and check `pass_env` |
 | `check` | The `check` command failed and `check_rejects` did not match. Read the output: extend the pattern only if the mutant caused it |
-| `test` with an unknown exit code | The runner stopped for another reason than a failed test. pytest exits with 2 when a file cannot be imported. Do not add it to `killed`. Report it |
+| `test` with an unknown exit code | The runner stopped for another reason than a failed test. pytest without `-x` exits with 2 when a file cannot be imported. Do not add it to `killed`. Report it |
 | `too_few_kills` | Most mutants were rejected or did not compile, often because the change is very small. Look at `reject_reason` and tell the person |
 
 ## What to tell the person at the end

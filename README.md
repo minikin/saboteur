@@ -102,17 +102,20 @@ The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` a
 | Exit | Verdict | Meaning |
 | --- | --- | --- |
 | 0 | `PASS` | Enough mutants were killed and none is open |
-| 0 | `NOT_APPLICABLE` | No production code changed what runs |
+| 0 | `NOT_APPLICABLE` | No production code changed what runs, or a reviewer dismissed the change |
 | 0 | `READY` | `baseline` only: the clean code builds and passes |
 | 0 | `GAPS`, `NO_GAPS_FOUND` | `advise` only: the tests missed a bug, or caught all bugs of this run |
 | 1 | `SURVIVORS` | The tests missed a mutant, or no test ran for it. Add a test |
-| 2 | | Bad arguments or config. There is no report |
+| 2 | | Bad arguments, config or plan file. There is no report |
 | 3 | `TIMEOUT` | A mutant made the tests hang |
 | 4 | `BLOCKED` | The run proves nothing. `failure` in the report names the stage and the command |
 
 ## What you can rely on
 
-- The clean code must build and pass before the LLM is called, for each file before its first mutant, and again after the last kill. A broken environment is `BLOCKED`, never a kill.
+- The clean code must build and pass before the LLM is called and again after the last kill. Each different test command runs on it once before the first mutant that needs it, so a command without `{file}` runs once. A broken environment is `BLOCKED`, never a kill.
+- The private clone goes back to its state after `setup` before every `check` and `test` command. Files that git tracks are restored and new files are deleted. Files that `.gitignore` names and new files from `setup` stay, so build caches survive. A test that writes an ignored snapshot or cache can still cause a wrong kill.
+- A change that only deletes code or only changes a file mode leaves no line to mutate. It is `BLOCKED` until a reviewer [dismisses](docs/dismissals.md) it. Beside other changes, the last line of the output names such files.
+- A flaky test, or a test command that fails on any edited file such as `git diff --exit-code` or a format check, makes mutants look caught.
 - Every changed file must match a target or an `ignore` rule. A forgotten folder blocks the run.
 - Only outcomes listed in the config count. An unknown exit code blocks the run.
 - Mutants are saved in the plan file. A retry replays them without a new LLM call, and a survivor stays until a test kills it.

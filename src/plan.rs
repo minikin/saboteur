@@ -31,7 +31,7 @@ pub struct SavedMutant {
     pub open: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SavedFile {
     /// Hash of everything that decided which mutants were asked for.
     pub key: String,
@@ -47,7 +47,7 @@ pub enum Kind {
     Advise,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Plan {
     pub schema: u32,
     #[serde(default)]
@@ -58,21 +58,37 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// A plan that cannot be read is not used, which costs a generator call but never a wrong verdict.
-    /// The plan of the other command is refused, and not overwritten.
+    /// Only a missing or empty file starts a new plan. Anything else that is not a plan is refused and stays as it is,
+    /// because the survivors in a damaged plan would be forgotten.
     pub fn load(
         path: &Path,
         kind: Kind,
     ) -> Result<Self, Stop> {
-        let plan = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
-            .filter(|plan| plan.schema == 1)
-            .unwrap_or(Self {
+        let refuse = |why: String| {
+            let message = format!(
+                "--plan {} is not a plan that can be used ({why}), repair it or name another file",
+                path.display()
+            );
+            Err(Stop::Usage(message))
+        };
+        let bytes = match std::fs::read(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return refuse(e.to_string()),
+            bytes => bytes.unwrap_or_default(),
+        };
+        if bytes.is_empty() {
+            return Ok(Self {
                 schema: 1,
                 kind,
                 ..Self::default()
             });
+        }
+        let plan: Self = match serde_json::from_slice(&bytes) {
+            Ok(plan) => plan,
+            Err(e) => return refuse(e.to_string()),
+        };
+        if plan.schema != 1 {
+            return refuse(format!("schema {} is not supported", plan.schema));
+        }
         if plan.kind != kind {
             return Err(Stop::Usage(format!(
                 "--plan {} was made by the other command, check and advise need their own files",
@@ -111,10 +127,37 @@ fn in_line_endings_of(
     (search, replace)
 }
 
+/// Where the text occurs. A copy in hidden lines does not count, because a new test may repeat the code.
+fn place(
+    text: &str,
+    search: &str,
+    hidden: &Lines,
+) -> Result<usize, &'static str> {
+    let mut all = Vec::new();
+    let mut from = 0;
+    while let Some(found) = text[from..].find(search) {
+        all.push(from + found);
+        from += found
+            + text[from + found..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8);
+    }
+    let is_visible = |at: &&usize| !hidden.contains(&(text[..**at].matches('\n').count() + 1));
+    let visible: Vec<usize> = all.iter().filter(is_visible).copied().collect();
+    match (visible.as_slice(), all.as_slice()) {
+        ([at], _) => Ok(*at),
+        ([], [_]) => Err("outside_changed_lines"),
+        ([], []) => Err("search_not_found"),
+        _ => Err("search_not_unique"),
+    }
+}
+
 /// Apply an exact edit. The text must occur once, so there is never a guess about the place.
 pub fn apply(
     mutant: &Mutant,
     text: &str,
+    hidden: &Lines,
 ) -> Result<(String, usize), &'static str> {
     if mutant.search.is_empty() || mutant.search == mutant.replace {
         return Err("empty_edit");
@@ -129,11 +172,7 @@ pub fn apply(
         return Err("too_large");
     }
     let (search, replace) = in_line_endings_of(text, mutant);
-    let at = text.find(&search).ok_or("search_not_found")?;
-    let step = text[at..].chars().next().map_or(1, char::len_utf8);
-    if text[at + step..].contains(&search) {
-        return Err("search_not_unique");
-    }
+    let at = place(text, &search, hidden)?;
     let mutated = format!("{}{replace}{}", &text[..at], &text[at + search.len()..]);
     if mutated == text {
         return Err("empty_edit");
@@ -275,6 +314,7 @@ pub fn request(
     batch: &[Segment],
     hints: &[String],
     tried: &[&Mutant],
+    outdated: &[&Mutant],
     max_mutants: usize,
     tests: Option<&str>,
 ) -> Request {
@@ -289,9 +329,14 @@ pub fn request(
     for hint in hints {
         prompt.push_str(&format!("- {hint}\n"));
     }
-    if !tried.is_empty() {
-        prompt.push_str("\nThese were tried already. Write different ones:\n");
-        for mutant in tried {
+    let tried_title = "These were tried already. Write different ones:";
+    let outdated_title = "The tests missed these bugs in an earlier version of this code. Write each of them again, in the \
+                          code as it is now, unless it cannot exist any more:";
+    for (title, mutants) in [(tried_title, tried), (outdated_title, outdated)] {
+        if !mutants.is_empty() {
+            prompt.push_str(&format!("\n{title}\n"));
+        }
+        for mutant in mutants {
             prompt.push_str(&format!(
                 "- {}: {:?} -> {:?}\n",
                 mutant.file, mutant.search, mutant.replace
@@ -346,31 +391,65 @@ mod tests {
 
     #[test]
     fn an_edit_must_match_exactly_once() {
-        assert_eq!(apply(&edit("b", "x"), "a\nb\n"), Ok(("a\nx\n".into(), 2)));
-        assert_eq!(apply(&edit("z", "x"), "a\n"), Err("search_not_found"));
-        assert_eq!(apply(&edit("aa", "x"), "aaa"), Err("search_not_unique"));
-        assert_eq!(apply(&edit("a", "a"), "a"), Err("empty_edit"));
-        assert_eq!(apply(&edit("é", "x"), "éa"), Ok(("xa".into(), 1)));
+        assert_eq!(
+            apply(&edit("b", "x"), "a\nb\n", &Lines::new()),
+            Ok(("a\nx\n".into(), 2))
+        );
+        assert_eq!(
+            apply(&edit("z", "x"), "a\n", &Lines::new()),
+            Err("search_not_found")
+        );
+        assert_eq!(
+            apply(&edit("aa", "x"), "aaa", &Lines::new()),
+            Err("search_not_unique")
+        );
+        assert_eq!(
+            apply(&edit("a", "a"), "a", &Lines::new()),
+            Err("empty_edit")
+        );
+        assert_eq!(
+            apply(&edit("é", "x"), "éa", &Lines::new()),
+            Ok(("xa".into(), 1))
+        );
+    }
+
+    #[test]
+    fn a_copy_in_hidden_lines_does_not_count() {
+        let hidden = Lines::from([3]);
+        assert_eq!(
+            apply(&edit("b", "x"), "a\nb\nb\n", &hidden),
+            Ok(("a\nx\nb\n".into(), 2))
+        );
+        assert_eq!(
+            apply(&edit("c", "x"), "a\nb\nc\n", &hidden),
+            Err("outside_changed_lines")
+        );
     }
 
     #[test]
     fn line_endings_and_final_newlines_are_kept() {
         assert_eq!(
-            apply(&edit("a\nb", "x\ny"), "a\r\nb\r\n"),
+            apply(&edit("a\nb", "x\ny"), "a\r\nb\r\n", &Lines::new()),
             Ok(("x\r\ny\r\n".into(), 1))
         );
-        assert_eq!(apply(&edit("a\n", "x"), "a\nb\n"), Ok(("x\nb\n".into(), 1)));
-        assert_eq!(apply(&edit("a\n", ""), "a\nb\n"), Ok(("b\n".into(), 1)));
+        assert_eq!(
+            apply(&edit("a\n", "x"), "a\nb\n", &Lines::new()),
+            Ok(("x\nb\n".into(), 1))
+        );
+        assert_eq!(
+            apply(&edit("a\n", ""), "a\nb\n", &Lines::new()),
+            Ok(("b\n".into(), 1))
+        );
     }
 
     #[test]
     fn an_answer_with_mixed_line_endings_follows_the_file() {
         assert_eq!(
-            apply(&edit("a", "x\r\ny"), "a\r\nb\r\n"),
+            apply(&edit("a", "x\r\ny"), "a\r\nb\r\n", &Lines::new()),
             Ok(("x\r\ny\r\nb\r\n".into(), 1))
         );
         assert_eq!(
-            apply(&edit("a\r\nb", "x\ny"), "a\r\nb\r\n"),
+            apply(&edit("a\r\nb", "x\ny"), "a\r\nb\r\n", &Lines::new()),
             Ok(("x\r\ny\r\n".into(), 1))
         );
     }

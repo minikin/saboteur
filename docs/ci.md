@@ -5,6 +5,8 @@ The mutants are in the plan file, so CI can replay them. It needs no API key and
 1. Run `saboteur check` on your machine with `--plan mutants.json` and commit that file. Add `mutants.json` to `ignore` in `saboteur.toml`.
 2. In CI, run the same command. Do not install the generator there.
 
+A merge conflict in `mutants.json` leaves a file that is not a valid plan. Saboteur refuses it with exit code 2 and does not change it. Resolve the conflict and run step 1 again. A missing or empty file starts a new plan.
+
 A plan fits only the exact code of the changed files, the changed lines and the generator settings. In Rust, test code inside those files may change. When one of them differs, saboteur asks for new mutants, finds no generator and ends in `BLOCKED` with exit code 4. A mutant that survives ends in `SURVIVORS` with exit code 1. Either way the job fails, so an old or missing plan cannot pass.
 
 CI proves that the tests kill these mutants. It cannot prove that an LLM wrote them. Someone who writes the plan by hand can fill it with easy ones, so read the plan when you do not trust the author.

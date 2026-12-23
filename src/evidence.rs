@@ -8,6 +8,8 @@ use crate::config::Evidence;
 pub enum Outcome {
     /// Tests ran and failed. The names are empty when the format cannot give them.
     Failed(Vec<String>),
+    /// A test file broke before any test in it could fail.
+    Crashed(Vec<String>),
     Passed,
     NoTests,
     Unclear(&'static str),
@@ -61,6 +63,7 @@ fn read_jest(
         return Outcome::Unclear("the test report is missing or not valid");
     };
     let mut failed = Vec::new();
+    let mut crashed = Vec::new();
     let mut passed = false;
     for suite in &report.test_results {
         let before = failed.len();
@@ -72,13 +75,14 @@ fn read_jest(
             }
         }
         if suite.status == "failed" && failed.len() == before {
-            failed.push(suite.name.clone());
+            crashed.push(suite.name.clone());
         }
     }
-    match (code, failed.is_empty()) {
+    match (code, failed.is_empty() && crashed.is_empty()) {
         (0, true) if passed => Outcome::Passed,
         (0, true) => Outcome::NoTests,
         (0, false) => Outcome::Unclear("the report names failed tests, but the command exited 0"),
+        (_, false) if failed.is_empty() => Outcome::Crashed(crashed),
         (_, false) => Outcome::Failed(failed),
         (_, true) => Outcome::Unclear("the test command failed without naming a failed test"),
     }
@@ -111,7 +115,7 @@ mod tests {
             jest(1, "failed", &["failed", "passed"]),
             Outcome::Failed(vec!["f::t".into()])
         );
-        assert_eq!(jest(1, "failed", &[]), Outcome::Failed(vec!["f".into()]));
+        assert_eq!(jest(1, "failed", &[]), Outcome::Crashed(vec!["f".into()]));
         assert_eq!(jest(0, "passed", &["passed"]), Outcome::Passed);
         assert_eq!(jest(0, "passed", &["skipped"]), Outcome::NoTests);
         let two = br#"{"testResults": [
@@ -119,7 +123,7 @@ mod tests {
             {"name": "crashed", "status": "failed", "assertionResults": []}]}"#;
         assert_eq!(
             read(&Evidence::JestJson, Some(1), two),
-            Outcome::Failed(vec!["f::t".into(), "crashed".into()])
+            Outcome::Failed(vec!["f::t".into()])
         );
         assert!(matches!(
             jest(1, "passed", &["passed"]),

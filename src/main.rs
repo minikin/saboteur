@@ -106,6 +106,12 @@ fn main() -> ExitCode {
         Command::Guide => return print_guide(),
     };
     let out = common.out.clone();
+    let plan_path = plan.as_ref().map(|(_, path)| path);
+    let inputs = [plan_path, dismissals.as_ref(), common.config.as_ref()];
+    if inputs.into_iter().flatten().any(|path| is_same(path, &out)) {
+        eprintln!("error: --out names a file that saboteur reads, give the report its own file");
+        return ExitCode::from(2);
+    }
     // A crash must not leave an older verdict behind.
     if let Err(error) = std::fs::remove_file(&out)
         && error.kind() != std::io::ErrorKind::NotFound
@@ -134,6 +140,14 @@ fn main() -> ExitCode {
             ExitCode::from(Verdict::Blocked.exit_code())
         },
     }
+}
+
+fn is_same(
+    one: &Path,
+    other: &Path,
+) -> bool {
+    let full = |path: &Path| path.canonicalize().or_else(|_| std::path::absolute(path));
+    matches!((full(one), full(other)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn gaps(report: &Report) -> String {

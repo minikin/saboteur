@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tempfile::TempDir;
 
@@ -29,6 +29,8 @@ pub struct Subject {
     pub head_blob: String,
     pub base_blob: String,
     pub touched: Lines,
+    /// Set when the file started or stopped being a program: the versions before and after.
+    pub new_mode: Option<(String, String)>,
     pub hidden: Lines,
     pub head_key: String,
 }
@@ -128,6 +130,7 @@ impl Worker {
                 self.run_setup(target, setup, &root, &marker, deadline)?;
             }
         }
+        self.workspace.keep(&self.interrupt)?;
         // A smudge filter or a line-ending rule would make our copy differ from the text we mutate.
         for subject in subjects {
             let on_disk = fs::read(self.workspace.root.join(&subject.path))
@@ -252,7 +255,10 @@ impl Worker {
         self.prove(subject)?;
         out_of_time(self.clock.deadline)?;
         let file = self.workspace.root.join(&subject.path);
-        let write = |text: &str| fs::write(&file, text).map_err(|e| internal("write a mutant", e));
+        let write = |text| {
+            write_as_new(&file, text).map_err(|e| internal("write a mutant", e))?;
+            self.workspace.keep_file(&subject.path, &self.interrupt)
+        };
         write(text)?;
         result.status = self.judge(subject, result)?;
         write(&subject.head_text)
@@ -339,6 +345,15 @@ impl Worker {
         )
     }
 
+    /// Without a parser, a blank line or a trailing space can still be part of a string.
+    pub fn knows_syntax(
+        &self,
+        subject: &Subject,
+    ) -> bool {
+        let target = &self.config.targets[subject.target];
+        target.normalize.is_some() || target.language.is_some()
+    }
+
     /// The code reduced to what runs. `Ok(Err(_))` means the text does not parse.
     pub fn normalize(
         &self,
@@ -349,7 +364,7 @@ impl Worker {
         let Some(template) = &target.normalize else {
             return Ok(match target.language {
                 Some(Language::Rust) => rust_lang::runtime_tokens(text),
-                // Without a parser only blank lines and trailing spaces are known to be harmless.
+                // A mutant should do more than move blank lines and trailing spaces.
                 None => Ok(text
                     .lines()
                     .map(str::trim_end)
@@ -440,6 +455,7 @@ impl Worker {
         let Some(argv) = self.render(subject, template, Some(&report))? else {
             return Ok(None);
         };
+        self.workspace.restore(&self.interrupt)?;
         let out = self.command(
             target,
             &argv,
@@ -453,7 +469,7 @@ impl Worker {
             out.code,
             &fs::read(&report).unwrap_or_default(),
         );
-        if let Outcome::Failed(names) = &mut outcome {
+        if let Outcome::Failed(names) | Outcome::Crashed(names) = &mut outcome {
             // Runners print absolute paths, and the clone's location means nothing to the reader of a report.
             let clone = format!("{}/", self.workspace.root.display());
             for name in names {
@@ -479,6 +495,7 @@ impl Worker {
                 "check uses a placeholder that has no value here",
             )
         })?;
+        self.workspace.restore(&self.interrupt)?;
         let out = self.command(
             target,
             &argv,
@@ -504,7 +521,7 @@ impl Worker {
         let why = match outcome {
             _ if out.timed_out => "the clean tests did not finish".to_owned(),
             Outcome::Passed | Outcome::NoTests => return Ok(out.elapsed),
-            Outcome::Failed(names) => {
+            Outcome::Failed(names) | Outcome::Crashed(names) => {
                 format!("the clean code fails its tests {}", names.join(", "))
             },
             Outcome::Unclear(why) => format!("the clean tests gave no clear result, {why}"),
@@ -554,6 +571,11 @@ impl Worker {
                     result.failed_tests = names;
                     return Ok(Status::Killed);
                 },
+                // It never got as far as a test, like code that does not compile.
+                Outcome::Crashed(names) => {
+                    result.failed_tests = names;
+                    return Ok(Status::CheckFailed);
+                },
                 Outcome::Passed => status = Status::Survived,
                 Outcome::NoTests => {},
                 Outcome::Unclear(why) => return Err(out.failure(Stage::Test, why, &argv)?.into()),
@@ -587,6 +609,28 @@ impl Worker {
         let why = "the check failed for a reason other than the mutant";
         Err(out.failure(Stage::Check, why, &argv)?.into())
     }
+}
+
+/// Caches such as Python's bytecode compare the size and the full second of the last change. Two mutants can share both,
+/// so each version of the file gets a later second than the one before it. It is never older than now, because build
+/// tools such as Cargo compare it with the time of the last build.
+fn write_as_new(
+    path: &Path,
+    text: &str,
+) -> std::io::Result<()> {
+    let seconds = |time: SystemTime| {
+        let since = time.duration_since(SystemTime::UNIX_EPOCH);
+        since.unwrap_or_default().as_secs()
+    };
+    let changed = || fs::metadata(path)?.modified().map(seconds);
+    // A test can delete the file.
+    let last = changed().unwrap_or_else(|_| seconds(SystemTime::now()));
+    fs::write(path, text)?;
+    if changed()? <= last {
+        let file = fs::File::options().write(true).open(path)?;
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(last + 1))?;
+    }
+    Ok(())
 }
 
 /// What esbuild calls the language of a file.

@@ -111,7 +111,7 @@ fn is_test_only(attribute: &Attribute) -> bool {
 
 fn implies_test(condition: &Meta) -> bool {
     let Meta::List(list) = condition else {
-        return condition.path().is_ident("test");
+        return matches!(condition, Meta::Path(path) if path.is_ident("test"));
     };
     let Ok(parts) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
         return false;
@@ -156,9 +156,9 @@ fn write_tokens(
         }
         match token {
             TokenTree::Group(group) => {
+                // The separator that follows the last token also ends the group.
                 out.push_str(&format!("{:?}<", group.delimiter()));
                 write_tokens(group.stream(), out);
-                out.push('>');
             },
             other => out.push_str(&other.to_string()),
         }
@@ -321,6 +321,22 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_value_named_test_is_not_the_test_condition() {
+        assert!(implies_test(&syn::parse_quote!(test)));
+        assert!(!implies_test(&syn::parse_quote!(test = "x")));
+        assert!(!implies_test(&syn::parse_quote!(all(unix, test = "x"))));
+    }
+
+    #[test]
+    fn a_sign_moved_out_of_brackets_changes_the_tokens() {
+        let of = |body: &str| runtime_tokens(&format!("m! {{ {body} }}\n")).unwrap();
+        assert_ne!(of("(a) > b"), of("(a >) b"));
+        assert_ne!(of("(a) >"), of("(a >)"));
+        assert_ne!(of("((a) b)"), of("((a b))"));
+        assert_ne!(of("(()) a"), of("(() a)"));
     }
 
     #[test]

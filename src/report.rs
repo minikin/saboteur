@@ -86,6 +86,8 @@ pub struct ConfigInfo {
 #[derive(Debug, Default, Serialize)]
 pub struct PlanInfo {
     pub plan_reused: bool,
+    /// Survivors of an earlier run that no longer fit the code. The generator was asked to write them again.
+    pub outdated_survivors: Vec<Mutant>,
     pub generator: String,
     pub calls: usize,
 }

@@ -1,4 +1,5 @@
 schema = 1
+# Cargo.toml can hold entry points, features and dependencies. A change there is not tested.
 ignore = ["**/tests/**", "**/tests.rs", "**/Cargo.toml", "Cargo.lock", "saboteur.toml", "**/*.md"]
 
 [generator]
