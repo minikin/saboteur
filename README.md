@@ -4,6 +4,21 @@ Saboteur breaks the code you just changed and checks that your tests notice.
 
 It reads a git diff, asks an LLM for small realistic bugs in the changed lines, and runs your tests against each one. If the tests still pass, the bug survived and the run fails. It works with any language, any test runner and any LLM: those are commands in one config file, not code in this tool.
 
+## Give this to your coding agent
+
+Open your agent in your project, replace the task line and paste this:
+
+```text
+Read all of https://raw.githubusercontent.com/minikin/saboteur/main/docs/agent-guide.md and follow it in this project.
+If saboteur is already installed, `saboteur guide` prints the same guide offline.
+
+My task: <for example: check that my tests would catch bugs in my last commit>
+
+Before the first run that calls an LLM, show me the config, which code goes to which LLM, and where the tests will run. Then wait for my yes.
+```
+
+You still have to say yes to that run, and to any mutant the agent wants to dismiss. To set it up yourself, read [Install](#install) and [Use](#use).
+
 ## Why not classic mutation testing
 
 Classic tools change code by fixed rules: `<` becomes `<=`, `+` becomes `-`, a function returns a default. That gives many mutants, and few of them look like a bug a person would write. An LLM reads the code and writes a few that do.
@@ -105,6 +120,7 @@ Saboteur runs on Linux and macOS. Windows is not supported.
 
 ## Documentation
 
+- [Guide for coding agents](docs/agent-guide.md): the whole way from install to verdict, also printed by `saboteur guide`
 - [Configuration](docs/config.md): every key of `saboteur.toml`, with defaults
 - [Add a language](docs/languages.md)
 - [Write a generator](docs/generators.md): the JSON your LLM command reads and prints

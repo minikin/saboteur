@@ -2,7 +2,7 @@ schema = 1
 ignore = ["**/*_test.go", "go.mod", "go.sum", "saboteur.toml", "**/*.md"]
 
 [generator]
-command = ["/usr/local/bin/saboteur-claude"]
+command = ["/usr/bin/env", "saboteur-claude"]
 pass_env = ["HOME", "PATH"]
 
 [[target]]

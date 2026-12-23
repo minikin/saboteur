@@ -1,0 +1,29 @@
+# saboteur
+
+> A command line tool for mutation testing on a git diff. An LLM writes small realistic bugs in the changed lines, and the project's own tests must catch them, or the run fails.
+
+It works with any language, test runner and LLM through one config file, `saboteur.toml`. It runs on Linux and macOS.
+
+## Docs
+
+- [Guide for coding agents](https://raw.githubusercontent.com/minikin/saboteur/main/docs/agent-guide.md): install, set up, run, handle survivors, and what needs a person's approval. Start here
+- [README](https://raw.githubusercontent.com/minikin/saboteur/main/README.md): what it does, verdicts and exit codes, comparison with other tools
+- [Configuration](https://raw.githubusercontent.com/minikin/saboteur/main/docs/config.md): every key of `saboteur.toml`, with defaults
+- [Add a language](https://raw.githubusercontent.com/minikin/saboteur/main/docs/languages.md): `normalize` and `evidence` for a new language
+- [Write a generator](https://raw.githubusercontent.com/minikin/saboteur/main/docs/generators.md): the JSON that the LLM command reads and prints
+- [Run in CI without an LLM](https://raw.githubusercontent.com/minikin/saboteur/main/docs/ci.md): replay committed mutants
+- [Mutants that change nothing](https://raw.githubusercontent.com/minikin/saboteur/main/docs/dismissals.md): what to do with a survivor that no test can kill
+
+## Examples
+
+- [Python](https://raw.githubusercontent.com/minikin/saboteur/main/examples/python.toml): config for pytest
+- [Go](https://raw.githubusercontent.com/minikin/saboteur/main/examples/go.toml): config for `go test`
+- [Rust](https://raw.githubusercontent.com/minikin/saboteur/main/examples/rust.toml): config for cargo-nextest
+- [TypeScript](https://raw.githubusercontent.com/minikin/saboteur/main/examples/typescript.toml): config for Vitest
+- [Generator for Claude Code](https://raw.githubusercontent.com/minikin/saboteur/main/examples/saboteur-claude): a short shell script
+
+## Optional
+
+- [AGENTS.md](https://raw.githubusercontent.com/minikin/saboteur/main/AGENTS.md): for agents that change saboteur itself
+- [CONTRIBUTING.md](https://raw.githubusercontent.com/minikin/saboteur/main/CONTRIBUTING.md): rules for changes to saboteur
+- [Changelog](https://raw.githubusercontent.com/minikin/saboteur/main/CHANGELOG.md)

@@ -9,7 +9,7 @@ keywords = ["mutation-testing", "testing", "llm", "git", "ci"]
 categories = ["development-tools::testing", "command-line-utilities"]
 license = "MIT"
 repository = "https://github.com/minikin/saboteur"
-exclude = [".github/", "CONTRIBUTING.md", "Justfile", "clippy.toml", "mutants.json", "rust-toolchain.toml", "rustfmt.toml", "saboteur.toml", "scripts/", "tests/"]
+exclude = [".github/", "AGENTS.md", "CONTRIBUTING.md", "Justfile", "clippy.toml", "mutants.json", "rust-toolchain.toml", "rustfmt.toml", "saboteur.toml", "scripts/", "tests/"]
 # Remove this line for the first release.
 publish = false
 

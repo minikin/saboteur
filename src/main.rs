@@ -12,6 +12,7 @@ mod rust_lang;
 mod stop;
 mod verdict;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -24,6 +25,8 @@ use crate::repo::{Repo, sha256};
 use crate::report::{ConfigInfo, Report, read_dismissals, write_json};
 use crate::stop::{Result, Stop};
 use crate::verdict::Verdict;
+
+const GUIDE: &str = include_str!("../docs/agent-guide.md");
 
 /// Exit codes: 0 pass, not applicable or ready. 1 survivors. 2 bad arguments or config. 3 out of time. 4 blocked.
 #[derive(Parser)]
@@ -49,6 +52,8 @@ enum Command {
         #[arg(long)]
         dismissals: Option<PathBuf>,
     },
+    /// Print the guide for coding agents. It needs no network and matches this version
+    Guide,
 }
 
 #[derive(Args)]
@@ -80,6 +85,7 @@ fn main() -> ExitCode {
             plan,
             dismissals,
         } => (common, Some(plan), dismissals),
+        Command::Guide => return print_guide(),
     };
     let out = common.out.clone();
     // A crash must not leave an older verdict behind.
@@ -104,6 +110,21 @@ fn main() -> ExitCode {
             eprintln!("error: {}", failure.message);
             ExitCode::from(Verdict::Blocked.exit_code())
         },
+    }
+}
+
+fn print_guide() -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(GUIDE.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        // A reader such as `head` closes the pipe when it has enough.
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            eprintln!("error: cannot print the guide: {error}");
+            ExitCode::from(Verdict::Blocked.exit_code())
+        },
+        _ => ExitCode::SUCCESS,
     }
 }
 
