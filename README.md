@@ -70,7 +70,7 @@ cargo install saboteur --locked  # from source, Rust 1.89 or newer
 You do not need Rust. This does the same without Cargo, here for Linux on x86_64:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/minikin/saboteur/releases/latest/download/saboteur-x86_64-unknown-linux-musl.tar.gz | sudo tar xz -C /usr/local/bin
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/minikin/saboteur/releases/latest/download/saboteur-x86_64-unknown-linux-musl.tar.gz | sudo tar xzo -C /usr/local/bin saboteur
 ```
 
 The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` and `x86_64-apple-darwin`. Saboteur needs `git` at run time and nothing else.
