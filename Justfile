@@ -20,7 +20,7 @@ crap:
 dev: lint crap
 
 # Test the committed changes of this branch with saboteur, built from the base so a change cannot approve itself
-mutants base="origin/main":
+mutants base="refs/remotes/origin/main":
     #!/usr/bin/env bash
     set -euo pipefail
     base=$(git merge-base '{{ base }}' HEAD)

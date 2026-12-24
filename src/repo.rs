@@ -115,6 +115,14 @@ fn line(bytes: &[u8]) -> String {
         .to_owned()
 }
 
+/// For the reader. Git gets the full name.
+fn short_name(full: &str) -> &str {
+    ["refs/remotes/", "refs/heads/"]
+        .iter()
+        .find_map(|place| full.strip_prefix(place))
+        .unwrap_or(full)
+}
+
 impl Repo {
     pub fn open(
         dir: &Path,
@@ -136,10 +144,91 @@ impl Repo {
         &self,
         rev: &str,
     ) -> Result<String> {
+        self.need_one_meaning(rev)?;
         let wanted = format!("{rev}^{{commit}}");
         self.git(&["rev-parse", "--verify", "--end-of-options", &wanted])
             .map(|bytes| line(&bytes))
             .map_err(|_| Stop::Usage(format!("{rev:?} is not a commit in this repository")))
+    }
+
+    /// Git prefers a tag over a branch with the same short name, and only warns about it. The wrong one can leave changes
+    /// untested.
+    fn need_one_meaning(
+        &self,
+        rev: &str,
+    ) -> Result<()> {
+        // The name in an expression such as `main~2`.
+        let name = rev.split(['~', '^', ':']).next().unwrap_or_default();
+        let name = name.split("@{").next().unwrap_or_default();
+        // Git reads a full name and HEAD in only one way.
+        if name.is_empty() || name == "HEAD" || name.starts_with("refs/") {
+            return Ok(());
+        }
+        let places = [
+            format!("refs/{name}"),
+            format!("refs/tags/{name}"),
+            format!("refs/heads/{name}"),
+            format!("refs/remotes/{name}"),
+            format!("refs/remotes/{name}/HEAD"),
+        ];
+        let mut list = vec!["for-each-ref", "--format=%(refname)"];
+        list.extend(places.iter().map(String::as_str));
+        let found = line(&self.git(&list)?);
+        // A pattern also matches everything below it.
+        let found: Vec<&str> = found
+            .lines()
+            .filter(|full| places.iter().any(|place| place == full))
+            .collect();
+        if found.len() < 2 {
+            return Ok(());
+        }
+        Err(Stop::Usage(format!(
+            "{name:?} is the name of more than one thing, pass the full name: {}",
+            found.join(" or ")
+        )))
+    }
+
+    /// Where `head` left the main branch, and the name of that branch.
+    pub fn fork_point(
+        &self,
+        head: &str,
+    ) -> Result<(String, String)> {
+        let main = self.main_branch()?;
+        let name = short_name(&main);
+        let base = self.git(&["merge-base", &main, head]).map_err(|_| {
+            Stop::Usage(format!(
+                "{head} and {name} have no common commit, pass --base"
+            ))
+        })?;
+        Ok((line(&base), name.to_owned()))
+    }
+
+    /// The full name, because a tag can have the same short name. Never a guess between two, because a wrong base would
+    /// leave changes untested.
+    fn main_branch(&self) -> Result<String> {
+        let exists = |name: &&str| self.commit(name).is_ok();
+        if let Ok(name) = self.git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+            && let name = line(&name)
+            && exists(&name.as_str())
+        {
+            return Ok(name);
+        }
+        for pair in [
+            ["refs/remotes/origin/main", "refs/remotes/origin/master"],
+            ["refs/heads/main", "refs/heads/master"],
+        ] {
+            match pair.iter().copied().filter(exists).collect::<Vec<_>>()[..] {
+                [] => {},
+                [name] => return Ok(name.to_owned()),
+                _ => {
+                    let [one, two] = pair.map(short_name);
+                    let why = format!("{one} and {two} both exist, pass --base");
+                    return Err(Stop::Usage(why));
+                },
+            }
+        }
+        let why = "no main branch found (origin/HEAD, main or master), pass --base";
+        Err(Stop::Usage(why.to_owned()))
     }
 
     /// Files with changes that are not in `head`, when `head` is what is checked out. It is only for a warning, so a

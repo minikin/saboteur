@@ -7,8 +7,10 @@ mod engine;
 mod evidence;
 mod exec;
 mod generator;
+mod junit;
 mod lines;
 mod plan;
+mod progress;
 mod repo;
 mod report;
 mod rust_lang;
@@ -28,8 +30,9 @@ use crate::config::{Config, FILE_NAME};
 use crate::engine::{Inputs, Run};
 use crate::exec::Interrupt;
 use crate::plan::Kind;
+use crate::progress::say;
 use crate::repo::{Repo, sha256};
-use crate::report::{ConfigInfo, Report, prepare_out, read_dismissals, write_json};
+use crate::report::{ConfigInfo, Next, Report, prepare_out, read_dismissals, write_json};
 use crate::stop::{Result, Stop};
 use crate::verdict::Verdict;
 
@@ -74,11 +77,11 @@ enum Command {
 
 #[derive(Args)]
 struct Common {
-    /// The commit the change starts from. It must be an ancestor of head
+    /// The commit the change starts from. It must be an ancestor of head [default: where head left the main branch]
     #[arg(long)]
-    base: String,
+    base: Option<String>,
     /// The commit to test
-    #[arg(long)]
+    #[arg(long, default_value = "HEAD")]
     head: String,
     /// Where to write the JSON report
     #[arg(long)]
@@ -188,14 +191,8 @@ fn run(
 ) -> Result<Report> {
     let interrupt = Interrupt::install()?;
     let repo = Repo::open(&common.repo, interrupt.clone())?;
-    let base = repo.commit(&common.base)?;
-    let head = repo.commit(&common.head)?;
-    if base == head {
-        let why = "base and head are the same commit, so nothing would be tested. Commit the change first, or pass an \
-                   earlier commit as --base, such as HEAD~1";
-        return Err(Stop::Usage(why.to_owned()));
-    }
-    let commits = repo.distance(&base, &head)?;
+    let (base, head, commits) = find_commits(&repo, &common)?;
+    let again = command_again(&common, plan.as_ref(), dismissals, &base, &head);
     let mut uncommitted = repo.uncommitted(&head);
     if let Some(config) = &common.config {
         // This one is used as it is.
@@ -225,7 +222,84 @@ fn run(
     };
     let mut report = Run::new(inputs).execute()?;
     report.config = config_info;
+    report.next = summary::next_step(&report).map(|action| Next {
+        action,
+        open_mutants: open_mutants(&report),
+        command: again,
+    });
     Ok(report)
+}
+
+/// The base, the head and the number of commits between them.
+fn find_commits(
+    repo: &Repo,
+    common: &Common,
+) -> Result<(String, String, u64)> {
+    let head = repo.commit(&common.head)?;
+    let (base, start) = match &common.base {
+        Some(name) => (repo.commit(name)?, name.clone()),
+        None => repo.fork_point(&head)?,
+    };
+    if base == head {
+        let why = "base and head are the same commit, so nothing would be tested. Commit the change first, or pass an \
+                   earlier commit as --base, such as HEAD~1";
+        return Err(Stop::Usage(why.to_owned()));
+    }
+    let commits = repo.distance(&base, &head)?;
+    let short = |hash: &str, name: &str| {
+        if hash.starts_with(name) {
+            format!("{hash:.12}")
+        } else {
+            format!("{hash:.12} ({name})")
+        }
+    };
+    say(&format!(
+        "testing {commits} commit(s): {} to {}",
+        short(&base, &start),
+        short(&head, &common.head)
+    ));
+    Ok((base, head, commits))
+}
+
+fn open_mutants(report: &Report) -> Vec<String> {
+    let open = report.mutants.iter().filter(|m| m.is_unsettled());
+    open.map(|m| m.id.clone()).collect()
+}
+
+/// The same run after another commit. The base is a hash, because a name such as `HEAD~1` would move with it.
+fn command_again(
+    common: &Common,
+    plan: Option<&(Kind, PathBuf)>,
+    dismissals: Option<&Path>,
+    base: &str,
+    head: &str,
+) -> Vec<String> {
+    let name = match plan {
+        None => "baseline",
+        Some((Kind::Check, _)) => "check",
+        Some((Kind::Advise, _)) => "advise",
+    };
+    // A hash would test the old commit again.
+    let is_hash = head.starts_with(&common.head);
+    let head = if is_hash { "HEAD" } else { &common.head };
+    let mut command: Vec<String> = ["saboteur", name, "--base", base, "--head", head]
+        .map(str::to_owned)
+        .into();
+    let paths = [
+        ("--repo", Some(common.repo.as_path())),
+        ("--config", common.config.as_deref()),
+        ("--cache-dir", common.cache_dir.as_deref()),
+        ("--dismissals", dismissals),
+        ("--plan", plan.map(|(_, path)| path.as_path())),
+        ("--out", Some(common.out.as_path())),
+    ];
+    for (option, path) in paths {
+        if let Some(path) = path {
+            command.extend([option.to_owned(), path.display().to_string()]);
+        }
+    }
+    command.extend(["--jobs".to_owned(), common.jobs.to_string()]);
+    command
 }
 
 fn read_config(

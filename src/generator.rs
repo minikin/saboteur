@@ -1,17 +1,49 @@
 //! Calls to the external command that writes the mutants.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::config::Generator;
 use crate::crew::spread;
 use crate::exec::{self, Interrupt, Spec};
 use crate::plan::Response;
-use crate::stop::{Result, Stage, internal};
+use crate::stop::{Failure, Result, Stage, internal};
 use crate::worker::{left, out_of_time};
 
 /// A call only waits for the network, so this does not depend on the number of cores.
 const CALLS_AT_ONCE: usize = 4;
+/// Calls that do not wait for the clean code. Code that is broken from the start costs no more than these.
+const EARLY_CALLS: usize = 4;
+
+/// Opens when the clean code passes its tests, and holds the end of the time for the calls after that.
+#[derive(Default)]
+pub struct Gate(OnceLock<Instant>);
+
+impl Gate {
+    pub fn open(
+        &self,
+        deadline: Instant,
+    ) {
+        let _ = self.0.set(deadline);
+    }
+
+    fn wait(
+        &self,
+        interrupt: &Interrupt,
+    ) -> Result<Instant> {
+        loop {
+            if interrupt.is_set() {
+                return Err(Failure::new(Stage::Interrupted, "stopped by a signal").into());
+            }
+            if let Some(deadline) = self.0.get() {
+                return Ok(*deadline);
+            }
+            sleep(Duration::from_millis(50));
+        }
+    }
+}
 
 pub struct Answers {
     /// Each with the number of its request. A failed call does not take the paid answers of the others with it.
@@ -25,12 +57,18 @@ pub fn call_all(
     generator: &Generator,
     requests: &[Vec<u8>],
     deadline: Instant,
+    clean: &Gate,
     interrupt: &Interrupt,
 ) -> Answers {
     let calls = AtomicUsize::new(0);
     let group = interrupt.group();
     let numbered: Vec<_> = requests.iter().enumerate().collect();
     let (responses, outcome) = spread(&numbered, CALLS_AT_ONCE, &group, |&(number, request)| {
+        let deadline = if number < EARLY_CALLS {
+            deadline
+        } else {
+            clean.wait(&group)?
+        };
         out_of_time(deadline)?;
         calls.fetch_add(1, Ordering::Relaxed);
         let answer = call(generator, request, left(deadline), &group)?;
@@ -88,6 +126,7 @@ mod tests {
             &generator,
             &[Vec::new()],
             Instant::now(),
+            &Gate::default(),
             &Interrupt::default(),
         );
         assert_eq!(answers.calls, 0);
