@@ -1,0 +1,57 @@
+[package]
+name = "saboteur-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libfuzzer-sys = "0.4"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "3", features = ["extra-traits", "full", "visit", "visit-mut"] }
+
+# What the files in ../src need. Keep it in step with ../Cargo.toml.
+globset = "0.4"
+nix = { version = "0.31", features = ["signal"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+signal-hook = "0.4"
+similar = "3"
+tempfile = "3"
+toml = "1"
+
+[[bin]]
+name = "diff"
+path = "fuzz_targets/diff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rust_code"
+path = "fuzz_targets/rust_code.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "test_report"
+path = "fuzz_targets/test_report.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generator"
+path = "fuzz_targets/generator.rs"
+test = false
+doc = false
+bench = false
+
+# A workspace of its own, so normal builds and the release never see it.
+[workspace]

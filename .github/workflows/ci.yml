@@ -65,3 +65,13 @@ jobs:
         with:
           tool: cargo-audit
       - run: cargo audit
+
+  # The fuzz targets compile the files in src/ on their own, so a change there can break them unnoticed.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just fuzz-build
