@@ -3828,6 +3828,87 @@ fn a_remote_main_branch_that_is_gone_is_not_used() {
     assert!(error.starts_with(&first), "{error}");
 }
 
+/// The kinds of names that `git help revisions` lists, each with a second meaning that git does not mention or only warns
+/// about.
+#[test]
+fn a_name_with_a_second_meaning_is_refused() {
+    let lab = Lab::new();
+    let git = |args: &[&str]| git(&lab.repo(), args);
+    let base = git(&["rev-parse", "main~1"]);
+    let head = git(&["rev-parse", "main"]);
+    let (short_base, short_head) = (&base[..8], &head[..8]);
+    let described = format!("v1-0-g{short_base}");
+    // Git reads this file before any tag.
+    fs::write(lab.repo().join(".git/ORIG_HEAD"), format!("{base}\n")).unwrap();
+    git(&["branch", "both", &base]);
+    git(&["update-ref", "refs/remotes/both", &head]);
+    for (tag, at) in [
+        ("ORIG_HEAD", &head),
+        ("both", &head),
+        ("heads/main", &base),
+        (short_base, &head),
+        (short_head, &base),
+        (&described, &head),
+        ("refs/heads/gone", &base),
+    ] {
+        git(&["update-ref", &format!("refs/tags/{tag}"), at]);
+    }
+    // The same commit twice is harmless, also through a tag with a message.
+    git(&["branch", "same", &base]);
+    git(&["tag", "-a", "-m", "x", "same", &base]);
+    git(&["branch", "-q", "--track", "topic", "refs/heads/same"]);
+    // A branch in a folder has another name than the folder.
+    git(&["update-ref", "refs/tags/folder", &base]);
+    git(&["branch", "folder/branch", &head]);
+    git(&["update-ref", &format!("refs/tags/{head}"), &base]);
+
+    let run = |base: &str, head: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+        command.args(["baseline", "--base", base, "--head", head, "--repo"]);
+        command.arg(lab.repo());
+        command.arg("--out").arg(lab.path("report.json"));
+        command.arg("--cache-dir").arg(lab.path("cache"));
+        output(command)
+    };
+    for (name, other) in [
+        ("ORIG_HEAD", "refs/tags/ORIG_HEAD"),
+        ("both", "refs/heads/both"),
+        ("both^{}", "refs/tags/both"),
+        ("both", "refs/remotes/both"),
+        (short_base, base.as_str()),
+        (&described, base.as_str()),
+    ] {
+        let (code, _, error) = run(name, &head);
+        assert_eq!(code, 2, "{name}: {error}");
+        assert!(error.contains("more than one commit"), "{name}: {error}");
+        assert!(error.contains(other), "{name}: {error}");
+    }
+    for name in [short_head, "heads/main", "heads/main~0"] {
+        let (code, _, error) = run("refs/heads/both", name);
+        assert_eq!(code, 2, "{name}: {error}");
+        assert!(error.contains("more than one commit"), "{name}: {error}");
+    }
+    let (code, _, error) = run("refs/heads/gone", &head);
+    assert_eq!(code, 2, "{error}");
+    assert!(error.contains("is not a commit"), "{error}");
+
+    let tested = format!("testing 1 commit(s): {}", &base[..12]);
+    for (from, to) in [
+        ("same", "HEAD"),
+        ("folder", "HEAD"),
+        ("topic@{u}", "@"),
+        ("tags/same", "refs/heads/main"),
+        ("HEAD~1", &head),
+        // Git ignores a tag that is called like a full hash.
+        (&format!("{head}~1"), &head),
+        (&format!("refs/tags/{described}~1"), "HEAD"),
+    ] {
+        let (code, _, error) = run(from, to);
+        assert_eq!(code, 0, "{from} {to}: {error}");
+        assert!(error.starts_with(&tested), "{from} {to}: {error}");
+    }
+}
+
 /// Git prefers a tag over a branch with the same short name.
 #[test]
 fn a_tag_named_like_the_main_branch_does_not_shorten_the_change() {
@@ -3837,6 +3918,9 @@ fn a_tag_named_like_the_main_branch_does_not_shorten_the_change() {
         ("refs/remotes/origin/main", "origin/main"),
         ("refs/remotes/origin/master", "origin/master"),
         ("refs/remotes/origin/trunk", "origin/trunk"),
+        // Not even the full name is safe when no such branch exists.
+        ("refs/heads/main", "refs/remotes/origin/main"),
+        ("refs/heads/master", "refs/heads/main"),
     ] {
         let lab = Lab::new();
         let git = |args: &[&str]| git(&lab.repo(), args);
@@ -3895,7 +3979,7 @@ fn a_name_for_a_tag_and_a_branch_is_refused() {
     ] {
         let (code, _, error) = run(base, head);
         assert_eq!(code, 2, "{base} {head}: {error}");
-        assert!(error.contains("more than one"), "{error}");
+        assert!(error.contains("more than one commit"), "{error}");
         assert!(error.contains("refs/heads/"), "{error}");
         let other = ["refs/tags/", "refs/remotes/origin/HEAD"];
         assert!(other.iter().any(|name| error.contains(name)), "{error}");

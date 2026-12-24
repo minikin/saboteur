@@ -115,7 +115,7 @@ fn line(bytes: &[u8]) -> String {
         .to_owned()
 }
 
-/// For the reader. Git gets the full name.
+/// Only for the reader, because a tag can have the same short name.
 fn short_name(full: &str) -> &str {
     ["refs/remotes/", "refs/heads/"]
         .iter()
@@ -140,52 +140,86 @@ impl Repo {
         git(&self.dir, args, &self.interrupt)
     }
 
+    /// The only way from a name to a commit. Everything after it works with the hash. Git reads some names in more than one
+    /// way, takes one of them and only warns. The wrong one can leave changes untested, so all of them must be the same
+    /// commit.
     pub fn commit(
         &self,
         rev: &str,
     ) -> Result<String> {
-        self.need_one_meaning(rev)?;
+        let unknown = || Stop::Usage(format!("{rev:?} is not a commit in this repository"));
+        let commit = self.peel(rev).map_err(|_| unknown())?;
+        // The name in an expression such as `main~2` or `main@{1}`. There is none in `@{1}`, which starts from HEAD.
+        let name = rev.split(['~', '^', ':']).next().unwrap_or_default();
+        let name = name.split("@{").next().unwrap_or_default();
+        if name.is_empty() {
+            return Ok(commit);
+        }
+        if name.starts_with("refs/") {
+            // Git would also take a tag that is called `refs/heads/main`.
+            let exists = !self.refs(&[name.to_owned()])?.is_empty();
+            return if exists { Ok(commit) } else { Err(unknown()) };
+        }
+        let named = self.peel(name).map_err(|_| unknown())?;
+        // Git reads HEAD and a full hash in only one way.
+        if ["@", "HEAD", &named].contains(&name) {
+            return Ok(commit);
+        }
+        let meanings = self.meanings(name)?;
+        if meanings.iter().all(|(_, other)| *other == named) {
+            return Ok(commit);
+        }
+        let list: Vec<String> = meanings
+            .iter()
+            .map(|(full, other)| format!("{full} ({other:.12})"))
+            .collect();
+        Err(Stop::Usage(format!(
+            "{name:?} is a name for more than one commit, pass the full name or the full hash: {}",
+            list.join(", ")
+        )))
+    }
+
+    fn peel(
+        &self,
+        rev: &str,
+    ) -> Result<String> {
         let wanted = format!("{rev}^{{commit}}");
         self.git(&["rev-parse", "--verify", "--end-of-options", &wanted])
             .map(|bytes| line(&bytes))
-            .map_err(|_| Stop::Usage(format!("{rev:?} is not a commit in this repository")))
     }
 
-    /// Git prefers a tag over a branch with the same short name, and only warns about it. The wrong one can leave changes
-    /// untested.
-    fn need_one_meaning(
+    /// The full names and hashes that `name` can stand for, each with its commit.
+    fn meanings(
         &self,
-        rev: &str,
-    ) -> Result<()> {
-        // The name in an expression such as `main~2`.
-        let name = rev.split(['~', '^', ':']).next().unwrap_or_default();
-        let name = name.split("@{").next().unwrap_or_default();
-        // Git reads a full name and HEAD in only one way.
-        if name.is_empty() || name == "HEAD" || name.starts_with("refs/") {
-            return Ok(());
-        }
-        let places = [
+        name: &str,
+    ) -> Result<Vec<(String, String)>> {
+        let mut full = self.refs(&[
             format!("refs/{name}"),
             format!("refs/tags/{name}"),
             format!("refs/heads/{name}"),
             format!("refs/remotes/{name}"),
             format!("refs/remotes/{name}/HEAD"),
-        ];
+        ])?;
+        // The end of a name from `git describe` is a hash as well.
+        let hash = name.rsplit("-g").next().unwrap_or_default();
+        let hashes = line(&self.git(&["rev-parse", &format!("--disambiguate={hash}")])?);
+        full.extend(hashes.lines().map(str::to_owned));
+        // A file can have the same short hash, but it is no commit.
+        let commit = |full: String| self.peel(&full).ok().map(|commit| (full, commit));
+        Ok(full.into_iter().filter_map(commit).collect())
+    }
+
+    /// Those of the full names that exist.
+    fn refs(
+        &self,
+        names: &[String],
+    ) -> Result<Vec<String>> {
         let mut list = vec!["for-each-ref", "--format=%(refname)"];
-        list.extend(places.iter().map(String::as_str));
+        list.extend(names.iter().map(String::as_str));
         let found = line(&self.git(&list)?);
         // A pattern also matches everything below it.
-        let found: Vec<&str> = found
-            .lines()
-            .filter(|full| places.iter().any(|place| place == full))
-            .collect();
-        if found.len() < 2 {
-            return Ok(());
-        }
-        Err(Stop::Usage(format!(
-            "{name:?} is the name of more than one thing, pass the full name: {}",
-            found.join(" or ")
-        )))
+        let found = found.lines().map(str::to_owned);
+        Ok(found.filter(|full| names.contains(full)).collect())
     }
 
     /// Where `head` left the main branch, and the name of that branch.
@@ -193,35 +227,32 @@ impl Repo {
         &self,
         head: &str,
     ) -> Result<(String, String)> {
-        let main = self.main_branch()?;
-        let name = short_name(&main);
+        let (main, name) = self.main_branch()?;
         let base = self.git(&["merge-base", &main, head]).map_err(|_| {
             Stop::Usage(format!(
                 "{head} and {name} have no common commit, pass --base"
             ))
         })?;
-        Ok((line(&base), name.to_owned()))
+        Ok((line(&base), name))
     }
 
-    /// The full name, because a tag can have the same short name. Never a guess between two, because a wrong base would
-    /// leave changes untested.
-    fn main_branch(&self) -> Result<String> {
-        let exists = |name: &&str| self.commit(name).is_ok();
-        if let Ok(name) = self.git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
-            && let name = line(&name)
-            && exists(&name.as_str())
+    /// Its commit, and its name for the reader. Never a guess between two, because a wrong base would leave changes
+    /// untested.
+    fn main_branch(&self) -> Result<(String, String)> {
+        let find = |full: &str| Some((self.commit(full).ok()?, short_name(full).to_owned()));
+        if let Ok(full) = self.git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+            && let Some(found) = find(&line(&full))
         {
-            return Ok(name);
+            return Ok(found);
         }
         for pair in [
             ["refs/remotes/origin/main", "refs/remotes/origin/master"],
             ["refs/heads/main", "refs/heads/master"],
         ] {
-            match pair.iter().copied().filter(exists).collect::<Vec<_>>()[..] {
-                [] => {},
-                [name] => return Ok(name.to_owned()),
-                _ => {
-                    let [one, two] = pair.map(short_name);
+            match pair.map(find) {
+                [None, None] => {},
+                [Some(found), None] | [None, Some(found)] => return Ok(found),
+                [Some((_, one)), Some((_, two))] => {
                     let why = format!("{one} and {two} both exist, pass --base");
                     return Err(Stop::Usage(why));
                 },
