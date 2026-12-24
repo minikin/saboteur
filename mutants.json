@@ -129,13 +129,41 @@
       "mutants": []
     },
     "src/repo.rs": {
-      "key": "6710c9dac878e5262ed30f072f01bafac066359b41f654cc1d27470f766b3ca8",
+      "key": "93db9eedb4ac64c380c79e36af155e27863266294b2aee7dec0490442e1e6e5b",
       "mutants": [
         {
           "file": "src/repo.rs",
-          "search": "match pair.iter().copied().filter(exists).collect::<Vec<_>>()[..] {",
-          "replace": "match pair.iter().copied().filter(exists).take(1).collect::<Vec<_>>()[..] {",
-          "rationale": "When both candidate main branches exist, the first is silently chosen instead of asking for --base.",
+          "search": "        if found.len() < 2 {",
+          "replace": "        if found.len() <= 2 {",
+          "rationale": "A name shared by exactly two refs, such as a tag and a branch, is accepted as unambiguous.",
+          "open": false
+        },
+        {
+          "file": "src/repo.rs",
+          "search": "rev.split(['~', '^', ':'])",
+          "replace": "rev.split(['~', ':'])",
+          "rationale": "Expressions like name^ keep the caret, so an ambiguous name goes undetected.",
+          "open": false
+        },
+        {
+          "file": "src/repo.rs",
+          "search": "            format!(\"refs/remotes/{name}\"),\n            format!(\"refs/remotes/{name}/HEAD\"),",
+          "replace": "            format!(\"refs/remotes/{name}\"),",
+          "rationale": "A remote name that resolves through its HEAD is no longer counted as a meaning.",
+          "open": false
+        },
+        {
+          "file": "src/repo.rs",
+          "search": "            && exists(&name.as_str())\n",
+          "replace": "",
+          "rationale": "A dangling origin/HEAD is returned as the main branch without checking that it exists.",
+          "open": false
+        },
+        {
+          "file": "src/repo.rs",
+          "search": "    [\"refs/remotes/\", \"refs/heads/\"]\n",
+          "replace": "    [\"refs/heads/\"]\n",
+          "rationale": "Remote branch names are shown to the reader with the full refs/remotes/ prefix.",
           "open": false
         }
       ]

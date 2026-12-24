@@ -31,6 +31,8 @@ fn git(
             "user.email=t@example.com",
             "-c",
             "commit.gpgsign=false",
+            "-c",
+            "tag.gpgsign=false",
         ])
         .args(args)
         .current_dir(dir)
@@ -3805,6 +3807,104 @@ fn a_main_branch_is_never_guessed() {
     assert_eq!(code, 2);
     let message = message.as_str().unwrap().to_owned();
     assert!(message.contains("have no common commit"), "{message}");
+}
+
+/// The remote can have deleted the branch that it called its main branch.
+#[test]
+fn a_remote_main_branch_that_is_gone_is_not_used() {
+    let lab = Lab::new();
+    let git = |args: &[&str]| git(&lab.repo(), args);
+    let gone = "refs/remotes/origin/gone";
+    git(&["symbolic-ref", "refs/remotes/origin/HEAD", gone]);
+    git(&["update-ref", "refs/remotes/origin/main", "main~1"]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+    command.args(["baseline", "--repo"]).arg(lab.repo());
+    command.arg("--out").arg(lab.path("report.json"));
+    command.arg("--cache-dir").arg(lab.path("cache"));
+    let (code, _, error) = output(command);
+    assert_eq!(code, 0, "{error}");
+    let base = git(&["rev-parse", "main~1"]);
+    let first = format!("testing 1 commit(s): {} (origin/main) to ", &base[..12]);
+    assert!(error.starts_with(&first), "{error}");
+}
+
+/// Git prefers a tag over a branch with the same short name.
+#[test]
+fn a_tag_named_like_the_main_branch_does_not_shorten_the_change() {
+    for (branch, tag) in [
+        ("refs/heads/main", "main"),
+        ("refs/heads/master", "master"),
+        ("refs/remotes/origin/main", "origin/main"),
+        ("refs/remotes/origin/master", "origin/master"),
+        ("refs/remotes/origin/trunk", "origin/trunk"),
+    ] {
+        let lab = Lab::new();
+        let git = |args: &[&str]| git(&lab.repo(), args);
+        git(&["checkout", "-qb", "work"]);
+        let base = git(&["rev-parse", "main~1"]);
+        git(&["branch", "-qD", "main"]);
+        git(&["update-ref", branch, &base]);
+        if tag == "origin/trunk" {
+            git(&["symbolic-ref", "refs/remotes/origin/HEAD", branch]);
+        }
+        git(&["tag", tag, "work"]);
+        lab.write("other.md", "x");
+        lab.commit();
+        let (code, report) = short(&lab);
+        assert_eq!(
+            (code, &report["base"]),
+            (0, &json!(base)),
+            "{tag}: {report:#}"
+        );
+        assert_eq!(report["counts"]["killed"], 2, "{tag}: {report:#}");
+    }
+}
+
+#[test]
+fn a_name_for_a_tag_and_a_branch_is_refused() {
+    let lab = Lab::new();
+    let git = |args: &[&str]| git(&lab.repo(), args);
+    git(&["checkout", "-qb", "work"]);
+    git(&["branch", "-qf", "main", "main~1"]);
+    git(&["tag", "main", "work"]);
+    git(&["tag", "work", "refs/heads/main"]);
+    git(&["branch", "user@work", "refs/heads/work"]);
+    // The name of a remote stands for its main branch.
+    git(&["branch", "origin", "refs/heads/work"]);
+    let remote = "refs/remotes/origin/main";
+    git(&["update-ref", remote, "refs/heads/main"]);
+    git(&["symbolic-ref", "refs/remotes/origin/HEAD", remote]);
+    let run = |base: &str, head: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+        command.args(["check", "--base", base, "--head", head, "--repo"]);
+        command
+            .arg(lab.repo())
+            .arg("--plan")
+            .arg(lab.path("plan.json"));
+        command.arg("--out").arg(lab.path("report.json"));
+        command.arg("--cache-dir").arg(lab.path("cache"));
+        output(command)
+    };
+    for (base, head) in [
+        ("main", "HEAD"),
+        ("main^0", "HEAD"),
+        ("main~0", "HEAD"),
+        ("main@{0}", "HEAD"),
+        ("refs/heads/main", "work"),
+        ("refs/heads/main", "origin"),
+    ] {
+        let (code, _, error) = run(base, head);
+        assert_eq!(code, 2, "{base} {head}: {error}");
+        assert!(error.contains("more than one"), "{error}");
+        assert!(error.contains("refs/heads/"), "{error}");
+        let other = ["refs/tags/", "refs/remotes/origin/HEAD"];
+        assert!(other.iter().any(|name| error.contains(name)), "{error}");
+    }
+    // An `@` alone belongs to the name, and only one branch has this one.
+    for head in ["refs/heads/work", "user@work"] {
+        let (code, _, error) = run("refs/heads/main", head);
+        assert_eq!(code, 0, "{head}: {error}");
+    }
 }
 
 #[test]
