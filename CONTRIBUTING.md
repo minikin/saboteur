@@ -35,3 +35,16 @@ Only the maintainer releases.
 2. After the merge, start the `release` workflow by hand on `main`. It builds and starts all four archives and releases nothing.
 3. Push the signed tag `vX.Y.Z` on that commit. The workflow creates the GitHub release and installs it with `cargo binstall` on Linux and macOS.
 4. When it is green, run `cargo publish --locked`. This comes last, because a published version can never be replaced.
+
+## Fuzzing
+
+`just fuzz TARGET SECONDS` feeds random input to one reader and stops at the first wrong answer. Run it after a change to that reader. It needs `cargo-fuzz` and a nightly toolchain, and it is not part of `just dev`. cargo-crap skips `fuzz/`, because its code runs without coverage.
+
+| Target | What must hold |
+| --- | --- |
+| `diff` | Every change of code leaves a line that can carry a mutant |
+| `rust_code` | Code that runs is never taken for test code or for a change without effect |
+| `test_report` | Only a clear report counts as a pass or a kill |
+| `generator` | Only an exact edit on the changed lines becomes a mutant |
+
+Turn each input it finds into a normal test, then fix the bug.

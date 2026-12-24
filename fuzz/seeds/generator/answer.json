@@ -1,0 +1,1 @@
+{"schema":1,"generator":"g","mutants":[{"file":"f","search":"a\nb","replace":"a\n","rationale":"r"}]}
