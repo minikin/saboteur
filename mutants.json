@@ -1,229 +1,44 @@
 {
   "schema": 1,
   "kind": "check",
-  "generator": "claude-sonnet",
+  "generator": "claude-sonnet-5-6",
   "files": {
-    "src/crew.rs": {
-      "key": "7a227e5c40fd02af7cd78a25ef65fc10bddf999cc407b26a23eb0d9c0b6e1f5e",
-      "mutants": [
-        {
-          "file": "src/crew.rs",
-          "search": "        scope.spawn(|| note(aside()));\n",
-          "replace": "        scope.spawn(|| {\n            let _ = aside();\n        });\n",
-          "rationale": "A failure of the side thread is silently dropped and does not stop the other side.",
-          "open": false
-        }
-      ]
-    },
-    "src/engine.rs": {
-      "key": "6c25acc78d00258309366956c154e418659fca7b3a806a573a70a2e2bcd281ab",
-      "mutants": [
-        {
-          "file": "src/engine.rs",
-          "search": "let is_open = |m: &&MutantResult| m.dismissed.is_none();",
-          "replace": "let is_open = |m: &&MutantResult| m.dismissed.is_some();",
-          "rationale": "Only dismissed unclear results fail the run, so undismissed ones are ignored.",
-          "open": false
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "        for subject in self.subjects.iter() {\n            crew.workers[0].prove(subject)?;",
-          "replace": "        for subject in self.subjects.iter().take(1) {\n            crew.workers[0].prove(subject)?;",
-          "rationale": "Only the first changed file is proved in the first clone.",
-          "open": false
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "clean.open(crew.workers[0].clock.deadline);",
-          "replace": "clean.open(deadline);",
-          "rationale": "The generator gets the stale deadline from before the baseline instead of the updated one.",
-          "open": false
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "            // Building is part of the baseline. It takes nothing from the time for the mutants.\n            crew.workers[0].clock.spend(started.elapsed());\n",
-          "replace": "            // Building is part of the baseline. It takes nothing from the time for the mutants.\n",
-          "rationale": "The time spent building the extra clones is no longer accounted to the clock.",
-          "open": false
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "(Status::Unclear, None) => &mut counts.unclear,",
-          "replace": "(Status::Unclear, None) => &mut counts.survived,",
-          "rationale": "Unclear mutants are counted as survivors.",
-          "open": false
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "deadline: crew.workers[0].clock.deadline,\n                    clean: &Gate::default(),",
-          "replace": "deadline: Instant::now(),\n                    clean: &Gate::default(),",
-          "rationale": "Follow-up generator calls get an already expired deadline and run out of time.",
-          "open": false
-        }
-      ]
-    },
-    "src/exec.rs": {
-      "key": "8d9bd7cc37006edda04aa07bb655ce0c447d15f8b4fbe87a01717023e5578aed",
-      "mutants": [
-        {
-          "file": "src/exec.rs",
-          "search": "own: Arc::default(),\n            above,",
-          "replace": "own: Arc::clone(&self.own),\n            above,",
-          "rationale": "A group shares its parent's own flag, so cancelling the group also stops the parent.",
-          "open": false
-        }
-      ]
-    },
-    "src/generator.rs": {
-      "key": "0129188b97fa62f4835b4c5b677a8d1848beeaa85c8a597ea2c7fcfd549050ab",
-      "mutants": [
-        {
-          "file": "src/generator.rs",
-          "search": "let deadline = if number < EARLY_CALLS {",
-          "replace": "let deadline = if number <= EARLY_CALLS {",
-          "rationale": "One call too many is sent without waiting for the clean code to pass.",
-          "open": false
-        }
-      ]
-    },
-    "src/junit.rs": {
-      "key": "9f0ac7d73014cc272c085f96c0b280df4821c7c8816fede862d81658052d2252",
-      "mutants": [
-        {
-          "file": "src/junit.rs",
-          "search": "failed.extend(current.take());",
-          "replace": "failed.extend(current.clone());",
-          "rationale": "A test case with several failure or error elements is listed more than once.",
-          "open": false
-        }
-      ]
-    },
-    "src/main.rs": {
-      "key": "9fa4e549acf42c7e642fd13792717e3b5ea6482260c7366f50bfc9bc1905940e",
-      "mutants": [
-        {
-          "file": "src/main.rs",
-          "search": "let is_hash = head.starts_with(&common.head);",
-          "replace": "let is_hash = head == common.head;",
-          "rationale": "An abbreviated hash passed as --head is no longer recognized as a hash, so the repeated command tests the old commit.",
-          "open": false
-        },
-        {
-          "file": "src/main.rs",
-          "search": "        (\"--dismissals\", dismissals),\n",
-          "replace": "",
-          "rationale": "The suggested rerun command loses the --dismissals option.",
-          "open": false
-        },
-        {
-          "file": "src/main.rs",
-          "search": "let open = report.mutants.iter().filter(|m| m.is_unsettled());",
-          "replace": "let open = report.mutants.iter().filter(|m| m.is_open_gap());",
-          "rationale": "Timed out and unclear mutants are missing from next.open_mutants.",
-          "open": false
-        }
-      ]
-    },
-    "src/progress.rs": {
-      "key": "5b1dd1db82fcfc456597ded085e3b12197aba1bd9123d5e4856ecbc834ce5819",
-      "mutants": []
-    },
     "src/repo.rs": {
-      "key": "93db9eedb4ac64c380c79e36af155e27863266294b2aee7dec0490442e1e6e5b",
+      "key": "03dfb7d8147c56a9646a1e52a9fb87138144f6618204f976a23ccbc4618474f1",
       "mutants": [
         {
           "file": "src/repo.rs",
-          "search": "        if found.len() < 2 {",
-          "replace": "        if found.len() <= 2 {",
-          "rationale": "A name shared by exactly two refs, such as a tag and a branch, is accepted as unambiguous.",
+          "search": "if meanings.iter().all(|(_, other)| *other == named) {",
+          "replace": "if meanings.iter().any(|(_, other)| *other == named) {",
+          "rationale": "An ambiguous name is accepted as long as one of its meanings matches the commit git chose.",
           "open": false
         },
         {
           "file": "src/repo.rs",
-          "search": "rev.split(['~', '^', ':'])",
-          "replace": "rev.split(['~', ':'])",
-          "rationale": "Expressions like name^ keep the caret, so an ambiguous name goes undetected.",
+          "search": "let name = rev.split(['~', '^', ':']).next().unwrap_or_default();",
+          "replace": "let name = rev.split(['~', ':']).next().unwrap_or_default();",
+          "rationale": "An expression such as `main^` keeps the caret in the name, so the ambiguity of `main` is no longer detected.",
           "open": false
         },
         {
           "file": "src/repo.rs",
-          "search": "            format!(\"refs/remotes/{name}\"),\n            format!(\"refs/remotes/{name}/HEAD\"),",
-          "replace": "            format!(\"refs/remotes/{name}\"),",
-          "rationale": "A remote name that resolves through its HEAD is no longer counted as a meaning.",
+          "search": "Ok(found.filter(|full| names.contains(full)).collect())",
+          "replace": "Ok(found.filter(|full| !full.is_empty()).collect())",
+          "rationale": "Refs that only lie below a pattern are counted as existing names.",
           "open": false
         },
         {
           "file": "src/repo.rs",
-          "search": "            && exists(&name.as_str())\n",
-          "replace": "",
-          "rationale": "A dangling origin/HEAD is returned as the main branch without checking that it exists.",
+          "search": "let hash = name.rsplit(\"-g\").next().unwrap_or_default();",
+          "replace": "let hash = name.split(\"-g\").next().unwrap_or_default();",
+          "rationale": "For a `git describe` name the tag part is disambiguated instead of the trailing hash.",
           "open": false
         },
         {
           "file": "src/repo.rs",
-          "search": "    [\"refs/remotes/\", \"refs/heads/\"]\n",
-          "replace": "    [\"refs/heads/\"]\n",
-          "rationale": "Remote branch names are shown to the reader with the full refs/remotes/ prefix.",
-          "open": false
-        }
-      ]
-    },
-    "src/report.rs": {
-      "key": "77dc2adee3f9bf6e27550d06290ea7968756e13503188f713521dea44bbada13",
-      "mutants": [
-        {
-          "file": "src/report.rs",
-          "search": "self.is_gap() || matches!(self, Self::TimedOut | Self::Unclear)",
-          "replace": "self.is_gap() || matches!(self, Self::TimedOut)",
-          "rationale": "Unclear results are no longer treated as open.",
-          "open": false
-        }
-      ]
-    },
-    "src/summary.rs": {
-      "key": "626ddffb79384c7ff0dada1ee4c098539ecefc7d2a1471fadba5c6b00976ed16",
-      "mutants": []
-    },
-    "src/verdict.rs": {
-      "key": "2976426be23ed70b1feed4ec96afd3de36e9e1fa6689459d3dff61697f10d156",
-      "mutants": []
-    },
-    "src/worker.rs": {
-      "key": "ff9da82b5debadf29fcee15b98c89b5716ba383f04c73c654239ff1d021f87e1",
-      "mutants": [
-        {
-          "file": "src/worker.rs",
-          "search": "                result.status = status;\n                write(&subject.head_text)\n",
-          "replace": "                result.status = status;\n                Ok(())\n",
-          "rationale": "The clean text is not put back after a mutant is judged successfully.",
-          "open": false
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "matches!(failure.stage, Stage::Check | Stage::Test)",
-          "replace": "matches!(failure.stage, Stage::Test)",
-          "rationale": "A check-stage failure now ends the run instead of marking the mutant unclear.",
-          "open": false
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "                self.forget();\n                self.prove(subject)\n",
-          "replace": "                self.prove(subject)\n",
-          "rationale": "The cached proof is not discarded, so the clean code may not be re-verified after an unclear result.",
-          "open": false
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "            && names.is_empty()\n",
-          "replace": "            && !names.is_empty()\n",
-          "rationale": "The JUnit fallback for failed test names runs under the inverted condition.",
-          "open": false
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "                result.unclear = Some(*failure);\n",
-          "replace": "                result.unclear = None;\n",
-          "rationale": "The failure that made the result unclear is lost.",
+          "search": "return if exists { Ok(commit) } else { Err(unknown()) };",
+          "replace": "return if exists || !commit.is_empty() { Ok(commit) } else { Err(unknown()) };",
+          "rationale": "A full ref name that does not exist is accepted when git resolved it to something else, such as a tag with that name.",
           "open": false
         }
       ]

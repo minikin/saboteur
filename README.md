@@ -100,7 +100,7 @@ The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` a
    saboteur advise --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
    ```
 
-A run tests the commits between the main branch and `HEAD`, and the first line of its progress on stderr names both ends. The main branch is `origin/HEAD`, or else `main` or `master`. Pass `--base` and `--head` for other commits, for example `--base HEAD~1` when you work on main itself. A name that fits both a tag and a branch is refused, so pass `refs/heads/<name>` then. Without `--config` the config is read from the base commit, so a change cannot loosen its own rules. Only commits are tested, and uncommitted files give a warning.
+A run tests the commits between the main branch and `HEAD`, and the first line of its progress on stderr names both ends. The main branch is `origin/HEAD`, or else `main` or `master`. Pass `--base` and `--head` for other commits, for example `--base HEAD~1` when you work on main itself. A name that can mean two different commits, such as a tag and a branch with the same name, is refused, so pass `refs/heads/<name>` or the full hash then. Without `--config` the config is read from the base commit, so a change cannot loosen its own rules. Only commits are tested, and uncommitted files give a warning.
 
 This is what a survivor looks like. The change makes orders below 50 free, and no test uses exactly 50:
 

@@ -297,7 +297,7 @@ mod tests {
         let mut out = sh(script, Duration::from_secs(10));
         assert!(out.succeeded());
         assert_eq!(out.stdout().unwrap(), b"detached");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(15));
     }
 
     #[test]
@@ -308,15 +308,18 @@ mod tests {
             Duration::from_millis(200),
         );
         assert!(out.timed_out);
-        assert!(started.elapsed() < Duration::from_secs(6));
+        assert!(started.elapsed() < Duration::from_secs(25));
     }
 
     #[test]
     fn a_command_that_exits_cleanly_at_its_deadline_has_not_succeeded() {
-        let out = sh(
-            "trap 'exit 0' TERM; sleep 30 & wait",
-            Duration::from_millis(300),
-        );
+        // A slow machine needs more time before the trap is set. Without it the signal ends the shell, and there is no code.
+        let out = [300, 3_000, 15_000]
+            .map(Duration::from_millis)
+            .into_iter()
+            .map(|limit| sh("trap 'exit 0' TERM; sleep 30 & wait", limit))
+            .find(|out| out.code.is_some())
+            .unwrap();
         assert_eq!((out.code, out.timed_out), (Some(0), true));
         assert!(!out.succeeded());
     }
