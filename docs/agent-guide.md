@@ -65,9 +65,7 @@ Saboteur itself needs only `git`. Use the first line that fits:
 | Rust 1.89 or newer | `cargo install saboteur --locked` |
 | A checkout of the saboteur repository | `cargo install --locked --path /path/to/saboteur` |
 
-**Not checked:** the first two need the first release, which does not exist yet. The third one works today.
-
-**Without Rust, after the first release.** Download the archive for your system and `SHA256SUMS` from the [releases page](https://github.com/minikin/saboteur/releases). The names start with your processor, `x86_64` or `aarch64`, and end in `unknown-linux-musl` or `apple-darwin`. In the folder with both files, on Linux:
+**Without Rust.** Download the archive for your system and `SHA256SUMS` from the [releases page](https://github.com/minikin/saboteur/releases). The names start with your processor, `x86_64` or `aarch64`, and end in `unknown-linux-musl` or `apple-darwin`. In the folder with both files, on Linux:
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS

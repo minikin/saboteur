@@ -60,8 +60,6 @@ A run over all 3,000 lines of saboteur's own code made 35 mutants. The tests kil
 
 ## Install
 
-Not released yet. These commands work from the first release on.
-
 ```sh
 cargo binstall saboteur          # ready binary, nothing is compiled
 cargo install saboteur --locked  # from source, Rust 1.89 or newer
