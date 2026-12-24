@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Most tests wait for a child process, so more of them than cores can run at once. This is only for CI,
+  # because nextest runs one per core, and that is already more on a computer with many cores.
+  NEXTEST_TEST_THREADS: 8
+
 jobs:
   test:
     strategy:
@@ -16,6 +21,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # The macOS machine is slow, and some tests have a time limit. There, nextest runs one test per core.
+      NEXTEST_TEST_THREADS: ${{ matrix.os == 'macos-latest' && 'num-cpus' || 8 }}
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
