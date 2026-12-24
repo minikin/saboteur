@@ -26,3 +26,12 @@ No access to an LLM? Open the pull request anyway, and a maintainer runs these s
 ## Tests
 
 `tests/check.rs` runs the binary on a small shell project with a scripted generator. Add a test there for every new verdict or failure. Rules on lines, plans and verdicts also have `proptest` properties next to the code. No test needs a real LLM.
+
+## Release
+
+Only the maintainer releases.
+
+1. Open a pull request that sets the version in `Cargo.toml` and `Cargo.lock`, and turns `[Unreleased]` in `CHANGELOG.md` into `[X.Y.Z] - YYYY-MM-DD` with an empty `[Unreleased]` above it.
+2. After the merge, start the `release` workflow by hand on `main`. It builds and starts all four archives and releases nothing.
+3. Push the signed tag `vX.Y.Z` on that commit. The workflow creates the GitHub release and installs it with `cargo binstall` on Linux and macOS.
+4. When it is green, run `cargo publish --locked`. This comes last, because a published version can never be replaced.
