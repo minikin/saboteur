@@ -38,7 +38,7 @@ Only the maintainer releases.
 
 ## Fuzzing
 
-`just fuzz TARGET SECONDS` feeds random input to one reader and stops at the first wrong answer. Run it after a change to that reader. It needs `cargo-fuzz` and a nightly toolchain, and it is not part of `just dev`. cargo-crap skips `fuzz/`, because its code runs without coverage.
+`just fuzz TARGET SECONDS` feeds random input to one reader and stops at the first wrong answer. Run it after a change to that reader. It needs `cargo-fuzz` and a nightly toolchain, and it is not part of `just dev`. After a change to a signature in `src/`, run `just fuzz-build`, as CI does. cargo-crap skips `fuzz/`, because its code runs without coverage.
 
 | Target | What must hold |
 | --- | --- |

@@ -27,6 +27,10 @@ mutants base="refs/remotes/origin/main":
     cargo install --quiet --locked --git "file://$PWD" --rev "$base" --root target/saboteur saboteur
     target/saboteur/bin/saboteur check --base "$base" --head HEAD --plan mutants.json --out target/saboteur/report.json
 
+# Build all fuzz targets. This needs neither nightly Rust nor cargo-fuzz
+fuzz-build:
+    cargo build --locked --manifest-path fuzz/Cargo.toml
+
 # Fuzz one reader: diff, rust_code, test_report or generator. Needs nightly Rust and cargo-fuzz
 fuzz target seconds="60":
     mkdir -p fuzz/corpus/{{ target }} fuzz/seeds/{{ target }}
