@@ -3928,7 +3928,7 @@ fn a_name_with_a_second_meaning_is_refused() {
     for (name, other) in [
         ("ORIG_HEAD", "refs/tags/ORIG_HEAD"),
         ("both", "refs/heads/both"),
-        ("both^{}", "refs/tags/both"),
+        ("both^0", "refs/tags/both"),
         ("both", "refs/remotes/both"),
         (short_base, base.as_str()),
         (&described, base.as_str()),
@@ -3943,15 +3943,17 @@ fn a_name_with_a_second_meaning_is_refused() {
         assert_eq!(code, 2, "{name}: {error}");
         assert!(error.contains("more than one commit"), "{name}: {error}");
     }
-    let (code, _, error) = run("refs/heads/gone", &head);
-    assert_eq!(code, 2, "{error}");
-    assert!(error.contains("is not a commit"), "{error}");
+    for name in ["refs/heads/gone", "refs/heads/gone~0"] {
+        let (code, _, error) = run(name, &head);
+        assert_eq!(code, 2, "{name}: {error}");
+        assert!(error.contains("pass a branch"), "{name}: {error}");
+    }
 
     let tested = format!("testing 1 commit(s): {}", &base[..12]);
     for (from, to) in [
         ("same", "HEAD"),
         ("folder", "HEAD"),
-        ("topic@{u}", "@"),
+        ("topic", "@"),
         ("tags/same", "refs/heads/main"),
         ("HEAD~1", &head),
         // Git ignores a tag that is called like a full hash.
@@ -3962,6 +3964,147 @@ fn a_name_with_a_second_meaning_is_refused() {
         assert_eq!(code, 0, "{from} {to}: {error}");
         assert!(error.starts_with(&tested), "{from} {to}: {error}");
     }
+}
+
+/// The branch `prev` stands on the first commit of the change, and a tag with the same name on the second one.
+#[test]
+fn a_form_that_can_hide_a_second_meaning_is_refused() {
+    let lab = Lab::new();
+    let git = |args: &[&str]| git(&lab.repo(), args);
+    git(&["branch", "same"]);
+    git(&["checkout", "-qb", "prev"]);
+    git(&["checkout", "-qb", "work"]);
+    git(&["branch", "-q", "--set-upstream-to", "prev"]);
+    git(&["config", "push.default", "upstream"]);
+    two_notes(&lab);
+    git(&["tag", "prev", "work~1"]);
+    // The same commit now, but only the branch was somewhere else before.
+    git(&["branch", "-qf", "same", "main~1"]);
+    git(&["branch", "-qf", "same", "main"]);
+    git(&["tag", "same", "main"]);
+    let base = git(&["rev-parse", "main"]);
+    fs::write(lab.repo().join(".git/FETCH_HEAD"), format!("{base}\n")).unwrap();
+
+    let run = |base: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+        command.args(["baseline", "--base", base, "--repo"]);
+        command.arg(lab.repo());
+        command.arg("--out").arg(lab.path("report.json"));
+        command.arg("--cache-dir").arg(lab.path("cache"));
+        output(command)
+    };
+    for form in [
+        "@{-1}",
+        "@{-1}~0",
+        "@{u}",
+        "@{upstream}",
+        "@{push}",
+        "work@{u}",
+        "@{1}",
+        "HEAD@{1}",
+        "same@{1}",
+        "same^{/c}",
+        "same^{commit}",
+        "HEAD^{}",
+        "HEAD^{/c}",
+        "FETCH_HEAD",
+    ] {
+        // Git knows a commit for each of them.
+        git(&["rev-parse", "--verify", &format!("{form}^{{commit}}")]);
+        let (code, _, error) = run(form);
+        assert_eq!(code, 2, "{form}: {error}");
+        assert!(error.contains("pass a branch"), "{form}: {error}");
+    }
+    for form in [
+        "main...work",
+        "main..work",
+        "^main",
+        ":/c",
+        "HEAD^!",
+        "HEAD^@",
+        "HEAD^-",
+        "HEAD:src",
+        "",
+        "@{",
+        "ma?n",
+    ] {
+        let (code, _, error) = run(form);
+        assert_eq!(code, 2, "{form}: {error}");
+        assert!(error.contains("is not a commit"), "{form}: {error}");
+    }
+    let tested = format!("testing 2 commit(s): {}", &base[..12]);
+    for form in ["main", "same", "same~0", "@~2", "HEAD^^", "work^1~1", &base] {
+        let (code, _, error) = run(form);
+        assert_eq!(code, 0, "{form}: {error}");
+        assert!(error.starts_with(&tested), "{form}: {error}");
+    }
+}
+
+/// On a file system that ignores letter case, git finds the file of the branch `Main` when it looks for a packed `main`.
+/// Other file systems get a git that makes the same mistake.
+#[test]
+fn a_branch_that_differs_only_in_letter_case_is_not_mixed_up() {
+    let lab = Lab::new();
+    let git = |args: &[&str]| git(&lab.repo(), args);
+    let base = git(&["rev-parse", "main"]);
+    git(&["checkout", "-qb", "work"]);
+    two_notes(&lab);
+    let wrong = git(&["rev-parse", "work~1"]);
+    git(&["update-ref", "refs/remotes/origin/main", &base]);
+    git(&["branch", "topic", &base]);
+    git(&["pack-refs", "--all"]);
+    for name in ["remotes/origin/Main", "heads/Topic"] {
+        let file = lab.repo().join(".git/refs").join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, format!("{wrong}\n")).unwrap();
+    }
+    let mut path = std::env::var("PATH").unwrap();
+    if git(&["rev-parse", "topic"]) == base {
+        let bin = lab.path("bin");
+        fs::create_dir(&bin).unwrap();
+        let script = format!(
+            "#!/bin/sh\nPATH='{path}'\nold='refs/remotes/origin/HEAD {base}'\nnew='refs/remotes/origin/HEAD {wrong}'\n\
+             case \"$*\" in\n*for-each-ref*) git \"$@\" | sed \"s,^$old,$new,\"; exit ;;\n\
+             *'main^{{commit}}' | *'origin^{{commit}}' | *'topic^{{commit}}') echo {wrong}; exit ;;\n\
+             *' HEAD^{{commit}}' | *' @^{{commit}}') grep -q topic .git/HEAD && echo {wrong} && exit ;;\nesac\nexec git \"$@\"\n"
+        );
+        let file = bin.join("git");
+        fs::write(&file, script).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        path = format!("{}:{path}", bin.display());
+    }
+    let run = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+        command.env("PATH", &path).arg("baseline").args(args);
+        command.arg("--repo").arg(lab.repo());
+        command.arg("--out").arg(lab.path("report.json"));
+        command.arg("--cache-dir").arg(lab.path("cache"));
+        output(command)
+    };
+    let refused = |args: &[&str]| {
+        let (code, _, error) = run(args);
+        assert_eq!(code, 2, "{args:?}: {error}");
+        assert!(error.contains("more than one commit"), "{args:?}: {error}");
+        assert!(error.contains(&base[..12]), "{args:?}: {error}");
+        assert!(error.contains(&wrong[..12]), "{args:?}: {error}");
+    };
+    refused(&[]);
+    let remote = "refs/remotes/origin/HEAD";
+    git(&["symbolic-ref", remote, "refs/remotes/origin/main"]);
+    refused(&[]);
+    for name in ["origin/main", "origin", "topic", "refs/heads/topic~0"] {
+        refused(&["--base", name]);
+    }
+    let (code, _, error) = run(&["--base", &base]);
+    assert_eq!(code, 0, "{error}");
+    let first = git(&["rev-parse", "main~1"]);
+    git(&["symbolic-ref", "HEAD", "refs/heads/topic"]);
+    for name in ["HEAD", "@"] {
+        refused(&["--base", &first, "--head", name]);
+    }
+    git(&["checkout", "-qf", "--detach", "work"]);
+    let (code, _, error) = run(&["--base", &base]);
+    assert_eq!(code, 0, "{error}");
 }
 
 /// Git prefers a tag over a branch with the same short name.
@@ -4027,7 +4170,6 @@ fn a_name_for_a_tag_and_a_branch_is_refused() {
         ("main", "HEAD"),
         ("main^0", "HEAD"),
         ("main~0", "HEAD"),
-        ("main@{0}", "HEAD"),
         ("refs/heads/main", "work"),
         ("refs/heads/main", "origin"),
     ] {
