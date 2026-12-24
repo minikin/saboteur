@@ -1,50 +1,577 @@
 {
   "schema": 1,
-  "generator": "claude-sonnet-5-6",
+  "generator": "claude-sonnet",
   "files": {
+    "src/advice.rs": {
+      "key": "4ce39d82c760869e2eb496e49c4bdb46d7149b537c5d72aa9e50d2d376471766",
+      "mutants": [
+        {
+          "file": "src/advice.rs",
+          "search": "shared.map(|word| 1.0 / f64::from(seen_in[word])).sum()",
+          "replace": "shared.map(|word| f64::from(seen_in[word])).sum()",
+          "rationale": "Ranking now favours the most common shared words instead of the rarest.",
+          "open": false
+        },
+        {
+          "file": "src/advice.rs",
+          "search": "        if cut {\n            text.push_str(CUT);\n        }\n",
+          "replace": "",
+          "rationale": "The marker for pieces left out at the end of a file is lost.",
+          "open": false
+        },
+        {
+          "file": "src/advice.rs",
+          "search": ".retain(|path| !self.shown.contains(path) && !self.partly.contains(path));",
+          "replace": ".retain(|path| !self.shown.contains(path));",
+          "rationale": "A file partly shown by one request can also stay listed as left out after merging.",
+          "open": false
+        }
+      ]
+    },
     "src/config.rs": {
-      "key": "4771cf972c7841b2dc0065e2fa39cd3498d2913cd0a9551b93ace84381cf7686",
+      "key": "cf66465f9346202e7e1c7f375531b419945d2436ffc947ba183e2f27c8e49459",
       "mutants": [
         {
           "file": "src/config.rs",
-          "search": "if self.test.is_empty() {",
-          "replace": "if self.test.is_empty() && self.check.is_none() {",
-          "rationale": "A target with no test commands is accepted when it has a check command.",
+          "search": "            (\"test_bytes\", limits.test_bytes as u64),\n",
+          "replace": "",
+          "rationale": "A test_bytes limit of zero is no longer rejected.",
           "open": false
         },
         {
           "file": "src/config.rs",
-          "search": "        setup.chain(check).chain(normalize).chain(test)",
-          "replace": "        check.chain(normalize).chain(test)",
-          "rationale": "Setup commands are left out, so an empty setup.run command is accepted.",
+          "search": "        path.strip_prefix(self.root.trim_end_matches('/'))?\n            .strip_prefix('/')",
+          "replace": "        path.strip_prefix(self.root.trim_end_matches('/'))\n            .map(|rest| rest.trim_start_matches('/'))",
+          "rationale": "A sibling directory sharing the root's name as a prefix is now treated as inside the target.",
+          "open": false
+        }
+      ]
+    },
+    "src/crew.rs": {
+      "key": "4a6b6dae6349acb465182daa4594dde06215dbf202ffbac7adec237e6f716258",
+      "mutants": [
+        {
+          "file": "src/crew.rs",
+          "search": "if result.status.is_gap() && !task.dismissed {",
+          "replace": "if result.status.is_gap() {",
+          "rationale": "A dismissed gap now switches the run to single-failure kills, although it does not stop the run from passing.",
           "open": false
         },
         {
-          "file": "src/config.rs",
-          "search": "        let normalize = self.normalize.iter().map(|c| (\"normalize\", c));",
-          "replace": "        let normalize = self.normalize.iter().take(0).map(|c| (\"normalize\", c));",
-          "rationale": "Normalize commands are never validated, so an empty one passes.",
+          "file": "src/crew.rs",
+          "search": "done.sort_by_key(|(index, _)| *index);",
+          "replace": "done.sort_by_key(|_| 0);",
+          "rationale": "Results stay in completion order instead of item order when several threads finish out of order.",
           "open": false
         },
         {
-          "file": "src/config.rs",
-          "search": "        let test = self.test.iter().map(|c| (\"test\", c));",
-          "replace": "        let test = self.test.iter().take(1).map(|c| (\"test\", c));",
-          "rationale": "Only the first test command is checked for emptiness.",
+          "file": "src/crew.rs",
+          "search": "error.into_result().and_then(|()| not_stopped(interrupt)),",
+          "replace": "error.into_result(),",
+          "rationale": "A signal arriving between two items is no longer reported as an error.",
           "open": false
         },
         {
-          "file": "src/config.rs",
-          "search": "        if let Some((key, _)) = self.commands().find(|(_, command)| command.is_empty()) {",
-          "replace": "        if let Some((key, _)) = self.commands().next().filter(|(_, command)| command.is_empty()) {",
-          "rationale": "Only the first configured command of the whole chain is inspected.",
+          "file": "src/crew.rs",
+          "search": "if jobs > 1 && matches!",
+          "replace": "if jobs > 0 && matches!",
+          "rationale": "The parallel-run hint is appended even to single-job failures.",
           "open": false
         },
         {
-          "file": "src/config.rs",
-          "search": "        let check = self.check.iter().map(|c| (\"check\", c));",
-          "replace": "        let check = self.check.iter().filter(|c| !c.is_empty()).map(|c| (\"check\", c));",
-          "rationale": "An empty check command is filtered out before validation and therefore accepted.",
+          "file": "src/crew.rs",
+          "search": "            if first {\n                worker.forget();",
+          "replace": "            if !first {\n                worker.forget();",
+          "rationale": "Workers forget on later proofs instead of the first joint proof.",
+          "open": false
+        }
+      ]
+    },
+    "src/engine.rs": {
+      "key": "f83b17657ae58c77fa7da8079437e0f0a6449b3500d6e1b62563b81daea7a1d4",
+      "mutants": [
+        {
+          "file": "src/engine.rs",
+          "search": "if self.plan.files.values().any(|file| file.key.is_empty()) {",
+          "replace": "if self.plan.files.values().all(|file| file.key.is_empty()) {",
+          "rationale": "Old mutants are restored only when no file got an answer, so a partial failure loses the old entries of unanswered files.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "let harmless = same_code && !change.changes_mode();",
+          "replace": "let harmless = !change.changes_mode();",
+          "rationale": "A changed file with no production line left to mutate is treated as harmless and not recorded as unproved.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "code.is_ok() && code == rust_lang::runtime_tokens(base)",
+          "replace": "code == rust_lang::runtime_tokens(base)",
+          "rationale": "Two versions that both fail to parse identically are treated as having no runtime change.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "matches!(m.status, Status::Killed | Status::CheckFailed)",
+          "replace": "matches!(m.status, Status::Killed)",
+          "rationale": "Files whose mutants only failed to build are no longer confirmed, so a broken environment goes unnoticed.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "return Ok(false);\n        }\n        let Ok(text) = String::from_utf8(self.inputs.repo.blob(&deleted.old_blob)?) else {\n            return Ok(false);",
+          "replace": "return Ok(false);\n        }\n        let Ok(text) = String::from_utf8(self.inputs.repo.blob(&deleted.old_blob)?) else {\n            return Ok(true);",
+          "rationale": "A deleted file that is not valid UTF-8 is wrongly considered to contain no code.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "if worker.knows_syntax(&subject) && base.as_ref() == Some(&head) {",
+          "replace": "if base.as_ref() == Some(&head) {",
+          "rationale": "Files whose syntax the worker does not know can now be ignored as having no runtime change.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": ".filter(|subject| targets.insert(subject.target) || all)",
+          "replace": ".filter(|subject| targets.insert(subject.target))",
+          "rationale": "With no saved plan input, only the first file of each target is proved instead of all of them.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "for (line, text) in (1..).zip(lines::split(&subject.head_text)) {",
+          "replace": "for (line, text) in (0..).zip(lines::split(&subject.head_text)) {",
+          "rationale": "Line numbers in the plan key are off by one, so hidden and touched lines are misattributed.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "known.open = true;",
+          "replace": "known.open |= false;",
+          "rationale": "A survivor moved onto an already known mutant is no longer marked as open.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": ".retain(|path, file| paths.contains(path) || file.mutants.iter().any(|m| m.open));",
+          "replace": ".retain(|path, file| paths.contains(path) || file.mutants.iter().all(|m| m.open));",
+          "rationale": "Absent files with a mix of open and closed mutants lose their survivors, and empty entries are kept.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "let is_here = |file: &str| files.contains(file) || any_added && subject(file).is_none();",
+          "replace": "let is_here = |file: &str| files.contains(file) || subject(file).is_none();",
+          "rationale": "Outdated survivors of vanished files are offered even when the batch adds no file.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "        outcome.and(screened)\n",
+          "replace": "        outcome\n",
+          "rationale": "A stop raised while screening mutants is silently dropped.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "Some(Status::Killed) if self.kills_confirmed => saved.open = false,",
+          "replace": "Some(Status::Killed) => saved.open = false,",
+          "rationale": "Unconfirmed kills wrongly close saved survivors.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "            self.mutants.iter().any(|m| {\n                m.status.is_open()\n                    && m.file == saved.file",
+          "replace": "            self.mutants.iter().any(|m| {\n                m.file == saved.file",
+          "rationale": "An open saved survivor counts as settled by any tested result, including a kill or rejection.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "if unsettled > 0 && verdict.exit_code() == 0 {",
+          "replace": "if unsettled > 0 && verdict.exit_code() != 0 {",
+          "rationale": "The unsettled survivor warning is lost on green results and shown on failing ones.",
+          "open": false
+        }
+      ]
+    },
+    "src/evidence.rs": {
+      "key": "a4ef771b55afd3be55e7bc21ebd4d6748e52bac2c2d57baeb2e742ec18b257ba",
+      "mutants": [
+        {
+          "file": "src/evidence.rs",
+          "search": "        (_, false) if failed.is_empty() => Outcome::Crashed(crashed),",
+          "replace": "        (_, false) if !crashed.is_empty() => Outcome::Crashed(crashed),",
+          "rationale": "A run with real failed tests and also a crashed suite is reported as only crashed.",
+          "open": false
+        }
+      ]
+    },
+    "src/exec.rs": {
+      "key": "133b41220a494a9c20666b4d10e250b8a035a8a6419ecfad160b53b60f796fd9",
+      "mutants": [
+        {
+          "file": "src/exec.rs",
+          "search": "            cancelled: Arc::default(),",
+          "replace": "            cancelled: Arc::clone(&self.cancelled),",
+          "rationale": "The group shares the parent's cancel flag, so cancelling a group also cancels the whole run.",
+          "open": false
+        }
+      ]
+    },
+    "src/generator.rs": {
+      "key": "f1b05b24eccb136666e12c77342b0bcd0286dd20aa8695769d05557e555c9003",
+      "mutants": [
+        {
+          "file": "src/generator.rs",
+          "search": "Ok(answer) if answer.schema == 1 && !answer.mutants.is_empty() => return Ok(answer),",
+          "replace": "Ok(answer) if answer.schema == 1 || !answer.mutants.is_empty() => return Ok(answer),",
+          "rationale": "Answers with a wrong schema or no mutants are accepted.",
+          "open": false
+        },
+        {
+          "file": "src/generator.rs",
+          "search": "limit: time_left.min(Duration::from_secs(generator.timeout_secs)),",
+          "replace": "limit: time_left.max(Duration::from_secs(generator.timeout_secs)),",
+          "rationale": "The generator call may outlast its timeout or the remaining run time.",
+          "open": false
+        },
+        {
+          "file": "src/generator.rs",
+          "search": "only_env: Some(&generator.pass_env),",
+          "replace": "only_env: None,",
+          "rationale": "The generator inherits the whole environment instead of only the allowed variables.",
+          "open": false
+        }
+      ]
+    },
+    "src/lines.rs": {
+      "key": "a643cf242b9838fdb33dce4459b6ebf070611e0f3e62f3b6850e993da9b40344",
+      "mutants": [
+        {
+          "file": "src/lines.rs",
+          "search": "        if changed.is_empty() && old[op.old_range()].iter().any(|line| is_code(line)) {",
+          "replace": "        if changed.is_empty() {",
+          "rationale": "Changes that only add or remove blank or hidden lines now mark neighbouring code as touched.",
+          "open": false
+        },
+        {
+          "file": "src/lines.rs",
+          "search": "(1..).zip(split(text)).map(hide).collect()",
+          "replace": "(0..).zip(split(text)).map(hide).collect()",
+          "rationale": "Hidden line numbers are 1-based, so counting from 0 blanks the line after each hidden line instead of the hidden line.",
+          "open": false
+        },
+        {
+          "file": "src/lines.rs",
+          "search": "let after = (range.end..lines.len()).find(code);",
+          "replace": "let after = (range.end + 1..lines.len()).find(code);",
+          "rationale": "The code line immediately following a change is skipped when choosing the neighbour.",
+          "open": false
+        }
+      ]
+    },
+    "src/main.rs": {
+      "key": "eba4cf61666a05941abde5d1818c0e1884e8d48b5946d6f3fc81020230c40fc0",
+      "mutants": [
+        {
+          "file": "src/main.rs",
+          "search": "let inputs = [plan_path, dismissals.as_ref(), common.config.as_ref()];",
+          "replace": "let inputs = [plan_path, dismissals.as_ref(), None];",
+          "rationale": "An --out that names the config file is no longer refused, so the config is deleted.",
+          "open": false
+        },
+        {
+          "file": "src/main.rs",
+          "search": "(_, Some(folder), Some(name)) => full(folder).join(name),",
+          "replace": "(_, Some(folder), Some(name)) => folder.join(name),",
+          "rationale": "Paths to files that do not exist yet are not resolved through symlinks or dot-dot, so the same file is not recognised.",
+          "open": false
+        }
+      ]
+    },
+    "src/plan.rs": {
+      "key": "e62d2bea252121e5470a6c024ae2329497bc2562af877c85471eb8e806e4a5a8",
+      "mutants": [
+        {
+          "file": "src/plan.rs",
+          "search": "if plan.kind != kind {",
+          "replace": "if plan.kind != kind && kind == Kind::Check {",
+          "rationale": "The advise command would accept and reuse a plan made by check.",
+          "open": false
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "self.search == other.search && self.replace == other.replace",
+          "replace": "self.search == other.search || self.replace == other.replace",
+          "rationale": "Two different edits that share only the search or the replacement are treated as the same edit.",
+          "open": false
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "!hidden.contains(&(text[..**at].matches('\\n').count() + 1))",
+          "replace": "!hidden.contains(&(text[..**at].matches('\\n').count()))",
+          "rationale": "Hidden lines are checked one line too early, so matches at the edges of hidden regions are misjudged.",
+          "open": false
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "if search.ends_with('\\n') && !replace.ends_with('\\n') && !replace.is_empty() {",
+          "replace": "if search.ends_with('\\n') && !replace.ends_with('\\n') {",
+          "rationale": "Deleting whole lines leaves an empty line behind because a newline is added to an empty replacement.",
+          "open": false
+        }
+      ]
+    },
+    "src/repo.rs": {
+      "key": "4f64e31b1d6ea154ac23e64942c147a16e5f6d4d5b06b9f2bd297771a97024d7",
+      "mutants": [
+        {
+          "file": "src/repo.rs",
+          "search": "self.is_file() && !self.added() && self.old_mode != self.new_mode",
+          "replace": "self.is_file() && self.old_mode != self.new_mode",
+          "rationale": "A newly added file is reported as having changed its mode.",
+          "open": false
+        },
+        {
+          "file": "src/repo.rs",
+          "search": "        if self.commit(\"HEAD\").ok().as_deref() != Some(head) {",
+          "replace": "        if self.commit(\"HEAD\").is_err() {",
+          "rationale": "Uncommitted files are reported even when head is not the checked out commit.",
+          "open": false
+        },
+        {
+          "file": "src/repo.rs",
+          "search": "            \"--untracked-files=normal\",",
+          "replace": "            \"--untracked-files=no\",",
+          "rationale": "New untracked files are no longer reported as uncommitted.",
+          "open": false
+        },
+        {
+          "file": "src/repo.rs",
+          "search": "            .filter(|(meta, _)| meta.starts_with(\"100\"))",
+          "replace": "            .filter(|(meta, _)| meta.starts_with(\"100644\"))",
+          "rationale": "Executable regular files are left out of the file list.",
+          "open": false
+        },
+        {
+          "file": "src/repo.rs",
+          "search": "        if b\"\\\\*?[ \".contains(&byte) {",
+          "replace": "        if b\"*?[ \".contains(&byte) {",
+          "rationale": "A backslash in a path is not escaped, so the ignore rule does not match that path.",
+          "open": false
+        },
+        {
+          "file": "src/repo.rs",
+          "search": "        self.git(&[\"add\", \"--update\", \".\"], interrupt)\n",
+          "replace": "        Ok(())\n",
+          "rationale": "Changes that the setup made to tracked files are not recorded in the private index, so restore undoes them.",
+          "open": false
+        }
+      ]
+    },
+    "src/report.rs": {
+      "key": "d5ee3fa5ab80d9dbf434b2243d1d236a6623020c5ed377427663e4147fcc9b74",
+      "mutants": [
+        {
+          "file": "src/report.rs",
+          "search": ".is_some_and(|old| old.tool.starts_with(\"saboteur \")),",
+          "replace": ".is_none_or(|old| old.tool.starts_with(\"saboteur \")),",
+          "rationale": "An existing file that cannot be read or parsed as a report is treated as ours and may be overwritten.",
+          "open": false
+        },
+        {
+          "file": "src/report.rs",
+          "search": "self.is_gap() || self == Self::TimedOut",
+          "replace": "self.is_gap()",
+          "rationale": "Timed-out mutants are no longer considered open, so they are not shown to the person.",
+          "open": false
+        }
+      ]
+    },
+    "src/rust_lang.rs": {
+      "key": "2a19fa70d6e500cb570033062d324ad0e9bba78fcd392c5b317b983c3ae107ae",
+      "mutants": [
+        {
+          "file": "src/rust_lang.rs",
+          "search": "write_tokens(group.stream(), out);",
+          "replace": "let _ = group;",
+          "rationale": "The contents of delimited groups are never written, so changes inside braces or parentheses go unnoticed.",
+          "open": false
+        },
+        {
+          "file": "src/rust_lang.rs",
+          "search": "let touches = matches!(token, TokenTree::Punct(p) if p.spacing() == Spacing::Joint);",
+          "replace": "let touches = matches!(token, TokenTree::Punct(_));",
+          "rationale": "Every punctuation sign is treated as touching the next token, so `& &` and `&&` produce the same output.",
+          "open": false
+        },
+        {
+          "file": "src/rust_lang.rs",
+          "search": "if byte.is_ascii_graphic() && !b\"\\\"#%<>?\\\\`{}\".contains(byte) {",
+          "replace": "if byte.is_ascii_graphic() && !b\"\\\"#<>?\\\\`{}\".contains(byte) {",
+          "rationale": "A literal percent sign in the directory path is no longer escaped, so Cargo decodes the URL to a different path.",
+          "open": false
+        },
+        {
+          "file": "src/rust_lang.rs",
+          "search": "let dir = std::fs::canonicalize(dir).map_err(|e| format!(\"{}: {e}\", dir.display()))?;",
+          "replace": "let dir = dir.to_path_buf();",
+          "rationale": "Symbolic links are not resolved, so the package spec does not match Cargo's real path.",
+          "open": false
+        },
+        {
+          "file": "src/rust_lang.rs",
+          "search": "spec.push_str(&format!(\"%{byte:02X}\"));",
+          "replace": "spec.push_str(&format!(\"%{byte:X}\"));",
+          "rationale": "Bytes below 0x10 are percent-encoded with one hex digit, producing an invalid URL escape.",
+          "open": false
+        }
+      ]
+    },
+    "src/stop.rs": {
+      "key": "d7b47bb162568fc0ff1d8b9a5edcf8d8957e8c1bb8d9e310ea731c148ba1eb85",
+      "mutants": []
+    },
+    "src/summary.rs": {
+      "key": "8799bead37e9f69bf8770e76bbcee802a28142d053da8c43660d042604567cb0",
+      "mutants": [
+        {
+          "file": "src/summary.rs",
+          "search": "let is_flaky = |m: &MutantResult| m.is_open_gap() && m.flaky;",
+          "replace": "let is_flaky = |m: &MutantResult| m.status.is_gap() && m.flaky;",
+          "rationale": "A dismissed flaky survivor still triggers the flaky-test advice.",
+          "open": false
+        },
+        {
+          "file": "src/summary.rs",
+          "search": "for line in &lines[lines.len().saturating_sub(MAX_OUTPUT_LINES)..] {",
+          "replace": "for line in &lines[..lines.len().min(MAX_OUTPUT_LINES)] {",
+          "rationale": "The first lines of the command output are printed instead of the last ones.",
+          "open": false
+        },
+        {
+          "file": "src/summary.rs",
+          "search": "let more = names.len().saturating_sub(MAX_FILES);",
+          "replace": "let more = names.len().saturating_sub(MAX_FILES + 1);",
+          "rationale": "The count of hidden names is one too small, and with exactly eleven names the eleventh vanishes silently.",
+          "open": false
+        }
+      ]
+    },
+    "src/verdict.rs": {
+      "key": "5601fb7d8e9d6a926bfcd701ca8d852395dd9d12b533cea03a27a54cb9a95012",
+      "mutants": [
+        {
+          "file": "src/verdict.rs",
+          "search": "Self::Pass | Self::NotApplicable | Self::Ready | Self::Gaps | Self::NoGapsFound => 0,",
+          "replace": "Self::Pass | Self::NotApplicable | Self::Ready | Self::NoGapsFound => 0,\n            Self::Gaps => 1,",
+          "rationale": "Advisory gaps would fail the run with a nonzero exit code.",
+          "open": false
+        },
+        {
+          "file": "src/verdict.rs",
+          "search": "let gaps = counts.survived + counts.no_tests;",
+          "replace": "let gaps = counts.survived;",
+          "rationale": "Mutants with no test are no longer counted as gaps in advice.",
+          "open": false
+        },
+        {
+          "file": "src/verdict.rs",
+          "search": "(tested + counts.timed_out == 0)",
+          "replace": "(tested == 0)",
+          "rationale": "A run with only timeouts is reported as too few kills instead of a budget failure.",
+          "open": false
+        },
+        {
+          "file": "src/verdict.rs",
+          "search": "(gaps == 0 && late > 0)",
+          "replace": "(gaps == 0 && late > tested)",
+          "rationale": "Timeouts alongside some kills are silently reported as no gaps found.",
+          "open": false
+        },
+        {
+          "file": "src/verdict.rs",
+          "search": "if counts.timed_out > 0 {\n            reason.push_str",
+          "replace": "if counts.timed_out > 1 {\n            reason.push_str",
+          "rationale": "A single timed out mutant is omitted from the survivors reason.",
+          "open": false
+        }
+      ]
+    },
+    "src/worker.rs": {
+      "key": "04ec2dac15b27cb1bdcd5fde8599e5f6ffafb126a7aa4c18d8fecbae77a7b6d9",
+      "mutants": [
+        {
+          "file": "src/worker.rs",
+          "search": "        self.checked.clear();\n        self.tests.clear();",
+          "replace": "        self.tests.clear();",
+          "rationale": "forget keeps accepted check commands, so the clean check is not repeated.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "        self.deadline += time;",
+          "replace": "        self.deadline = self.deadline.max(Instant::now());",
+          "rationale": "Baseline time is no longer added to the mutants' deadline.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "if !setup.inputs.is_empty() && fs::read_to_string",
+          "replace": "if fs::read_to_string",
+          "rationale": "Setup without declared inputs is wrongly skipped when its marker matches.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "        result.status = self.judge(subject, twice, result)?;\n        write(&subject.head_text)",
+          "replace": "        result.status = self.judge(subject, twice, result)?;\n        Ok(())",
+          "rationale": "The mutated text stays in place after judging instead of being restored.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "let limit = Duration::from_secs(self.config.limits.baseline_secs);",
+          "replace": "let limit = self.clock.baseline_left;",
+          "rationale": "Confirmation gets only the leftover baseline time instead of the full baseline limit.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "                Outcome::NoTests => {},\n                Outcome::Unclear(why) => return Err",
+          "replace": "                Outcome::NoTests => status = Status::NoTests,\n                Outcome::Unclear(why) => return Err",
+          "rationale": "A later test command with no tests erases an earlier Survived verdict.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "        if let Some((outcome, ..)) = &mut last\n            && second.is_some()\n            && second != first",
+          "replace": "        if let Some((outcome, ..)) = &mut last\n            && second != first",
+          "rationale": "A failure followed by a pass is reported as Unclear instead of letting the passing second run decide.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "            && [\"{package}\", \"{cargo_target}\", \"{module}\"]\n                .into_iter()\n                .any(uses)",
+          "replace": "            && [\"{package}\", \"{cargo_target}\", \"{module}\"]\n                .into_iter()\n                .all(uses)",
+          "rationale": "Cargo placeholders are filled only when a template uses all three of them.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "    if changed()? <= last {",
+          "replace": "    if changed()? < last {",
+          "rationale": "A rewrite within the same second keeps the same timestamp, so caches can reuse stale builds.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "        let again = !twice || self.is_rejected_by_check(subject, result)?;\n        result.flaky |= !again;\n        Ok(again)",
+          "replace": "        let again = !twice || self.is_rejected_by_check(subject, result)?;\n        result.flaky |= !again;\n        Ok(true)",
+          "rationale": "A check rejection that does not repeat still counts as CheckFailed.",
           "open": false
         }
       ]

@@ -4,6 +4,21 @@ Saboteur breaks the code you just changed and checks that your tests notice.
 
 It reads a git diff, asks an LLM for small realistic bugs in the changed lines, and runs your tests against each one. If the tests still pass, the bug survived and the run fails. It works with any language, any test runner and any LLM: those are commands in one config file, not code in this tool.
 
+## Give this to your coding agent
+
+Open your agent in your project, replace the task line and paste this:
+
+```text
+Read all of https://raw.githubusercontent.com/minikin/saboteur/main/docs/agent-guide.md and follow it in this project.
+If saboteur is already installed, `saboteur guide` prints the same guide offline.
+
+My task: <for example: check that my tests would catch bugs in my last commit>
+
+Before the first run that calls an LLM, show me the config, which code goes to which LLM, and where the tests will run. Then wait for my yes.
+```
+
+You still have to say yes to that run, and to any mutant the agent wants to dismiss. To set it up yourself, read [Install](#install) and [Use](#use).
+
 ## Why not classic mutation testing
 
 Classic tools change code by fixed rules: `<` becomes `<=`, `+` becomes `-`, a function returns a default. That gives many mutants, and few of them look like a bug a person would write. An LLM reads the code and writes a few that do.
@@ -22,7 +37,7 @@ Here are both kinds on two changes, each on the same 4-core machine with a cold 
 
 In fd the LLM made a check look at the first pattern only, and no test noticed. The two rule-based survivors skip a fast path and give the same result as before by our reading, so no test can kill them.
 
-These are two runs and not a benchmark. On a small change most of the time is the build, and the tools are about equal: 52 changed lines of fd took saboteur 71 s without the LLM and cargo-mutants 68 s, and both found nothing. Mutants from an LLM also differ from run to run. The gain is fewer mutants to read and bugs that no operator swap makes. `scripts/compare` in this repository runs both tools on a change of yours.
+These are two runs and not a benchmark. They were made before saboteur ran the tests twice for each kill, so expect somewhat more time now. On a small change most of the time is the build, and the tools are about equal: 52 changed lines of fd took saboteur 71 s without the LLM and cargo-mutants 68 s, and both found nothing. Mutants from an LLM also differ from run to run. The gain is fewer mutants to read and bugs that no operator swap makes. `scripts/compare` in this repository runs both tools on a change of yours.
 
 ### Where the idea comes from
 
@@ -55,46 +70,78 @@ cargo install saboteur --locked  # from source, Rust 1.89 or newer
 You do not need Rust. This does the same without Cargo, here for Linux on x86_64:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/minikin/saboteur/releases/latest/download/saboteur-x86_64-unknown-linux-musl.tar.gz | sudo tar xz -C /usr/local/bin
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/minikin/saboteur/releases/latest/download/saboteur-x86_64-unknown-linux-musl.tar.gz | sudo tar xzo -C /usr/local/bin saboteur
 ```
 
-The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` and `x86_64-apple-darwin`. Saboteur needs `git` at run time and nothing else.
+The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` and `x86_64-apple-darwin`. Saboteur itself needs only `git` at run time. Your config names the other programs: the build and test tools of your project, and the command that calls your LLM.
 
 ## Use
 
-1. Copy the closest config from [`examples/`](examples) to `saboteur.toml` in your repository and commit it.
-2. Install a generator, the command that calls your LLM. [`examples/saboteur-claude`](examples/saboteur-claude) is one in a few lines of shell.
-3. Check the setup. This builds and tests the clean code and never calls the LLM:
+1. Copy the closest config from [`examples/`](examples) to `saboteur.toml` in your repository and commit it. `saboteur guide` prints the ones for Python and Rust. The Rust one needs [`cargo-nextest`](https://nexte.st).
+2. Install a generator, the command that calls your LLM. [`examples/saboteur-claude`](examples/saboteur-claude) is one in a few lines of shell. It needs `claude`, signed in, and `jq`. Copy it to a folder on your `PATH`, outside the repository, and run `chmod +x` on it.
+3. Check the setup. This builds and tests the clean code and never calls the LLM. Keep the report and the plan outside the repository, because a committed copy blocks the next run:
 
    ```sh
-   saboteur baseline --base main --head HEAD --out report.json --config saboteur.toml
+   work=/tmp/saboteur-$(basename "$PWD")
+   saboteur baseline --base main --head HEAD --config saboteur.toml --out "$work/report.json"
    ```
+
+   Leave out `--config`, here and below, once the base commit has `saboteur.toml`.
 
 4. Test the change:
 
    ```sh
-   saboteur check --base main --head HEAD --out report.json --plan plan.json
+   saboteur check --base main --head HEAD --config saboteur.toml --plan "$work/plan.json" --out "$work/report.json"
    ```
 
-`--base` must be an ancestor of `--head`. Use `$(git merge-base main HEAD)` when main has moved on. The config is read from the base commit, so a change cannot loosen its own rules. Pass `--config` to use a file instead.
+5. Optional: ask what your tests miss. The LLM sees the tests this time, and the answer never fails a change. See [Find gaps in your tests](docs/advise.md):
+
+   ```sh
+   saboteur advise --base main --head HEAD --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
+   ```
+
+`--base` must be an ancestor of `--head`. Use `$(git merge-base main HEAD)` when main has moved on. Without `--config` the config is read from the base commit, so a change cannot loosen its own rules. Only commits are tested, and uncommitted files give a warning.
+
+This is what a survivor looks like. The change makes orders below 50 free, and no test uses exactly 50:
+
+```text
+SURVIVORS: 1 mutant(s) survived, 0 had no test
+
+fee.sh:1: survived
+  50 itself becomes free
+  - -lt 50
+  + -le 50
+
+Next: write a test that fails on each of these bugs, commit it, and run the same command again with the same --plan and with --base <hash>
+Report: /tmp/demo/report.json
+```
 
 | Exit | Verdict | Meaning |
 | --- | --- | --- |
 | 0 | `PASS` | Enough mutants were killed and none is open |
-| 0 | `NOT_APPLICABLE` | No production code changed what runs |
+| 0 | `NOT_APPLICABLE` | No production code changed what runs, or a reviewer dismissed the change |
 | 0 | `READY` | `baseline` only: the clean code builds and passes |
+| 0 | `GAPS`, `NO_GAPS_FOUND` | `advise` only: the tests missed a bug, or caught all bugs of this run |
 | 1 | `SURVIVORS` | The tests missed a mutant, or no test ran for it. Add a test |
-| 2 | | Bad arguments or config. There is no report |
+| 2 | | Bad arguments, config or plan file, or base and head are the same commit. There is no report |
 | 3 | `TIMEOUT` | A mutant made the tests hang |
 | 4 | `BLOCKED` | The run proves nothing. `failure` in the report names the stage and the command |
 
 ## What you can rely on
 
-- The clean code must build and pass before the LLM is called, for each file before its first mutant, and again after the last kill. A broken environment is `BLOCKED`, never a kill.
+- The clean code must build and pass before the LLM is called. Each different test command runs on it once before the first mutant that needs it, so a command without `{file}` runs once.
+- The clean code must build and pass again after the last kill, so tests that break during the run and stay broken end in `BLOCKED` and not in `PASS`. `check` skips this last run when a mutant survived, because the run fails anyway. `advise` always does it. `kills_confirmed` in the report says whether it happened.
+- A kill in `check` needs two failures of the same test command. When the command passes the second time, its failure does not count and the report has `flaky: true` for this mutant. The mutant then counts as survived, unless a later command in `test` catches it. A `check` command that rejects a mutant runs twice as well, and a test command that crashes gets a second try. Second runs are skipped once a mutant has survived, and in `advise`. This lowers the risk from flaky tests and does not remove it.
+- The private clone goes back to its state after `setup` before every `check` and `test` command. Files that git tracks are restored and new files are deleted. Files that `.gitignore` names and new files from `setup` stay, so build caches survive. A test that writes an ignored snapshot or cache can still cause a wrong kill.
+- A change that only deletes code or only changes a file mode leaves no line to mutate. It is `BLOCKED` until a reviewer [dismisses](docs/dismissals.md) it. Beside other changes, the first line of the output names such files.
+- A test command that fails on any edited file, such as `git diff --exit-code` or a format check, makes mutants look caught.
 - Every changed file must match a target or an `ignore` rule. A forgotten folder blocks the run.
 - Only outcomes listed in the config count. An unknown exit code blocks the run.
-- Mutants are saved in the plan file. A retry replays them without a new LLM call, and a survivor stays until a test kills it.
-- The LLM sees only the changed code around the diff. It runs in an empty folder and never sees the tests, except for tests inside a source file when the language has no built-in support.
+- Mutants are saved in the plan file. A retry replays them without a new LLM call, and a survivor stays until a test kills it. When one LLM call fails, the answers for other files stay in the plan.
+- `--out` refuses an existing file that is not a saboteur report.
+- A `PASS` also prints how many mutants a reviewer dismissed, and the changed files without a killed mutant.
+- In `check`, the LLM sees only the changed code around the diff. It runs in an empty folder and never sees the tests, except for tests inside a source file when the language has no built-in support.
+- `advise` shows the tests on purpose, and its mutants never count in a `check`.
 - Your repository is not changed. The work happens in a private clone in the cache folder.
 
 ## Safety
@@ -105,7 +152,10 @@ Saboteur runs on Linux and macOS. Windows is not supported.
 
 ## Documentation
 
+- [Guide for coding agents](docs/agent-guide.md): the whole way from install to verdict, also printed by `saboteur guide`
 - [Configuration](docs/config.md): every key of `saboteur.toml`, with defaults
+- [Find gaps in your tests](docs/advise.md): `saboteur advise`, where the LLM sees the tests
+- [Performance](docs/performance.md): what takes time, and when `--jobs` helps
 - [Add a language](docs/languages.md)
 - [Write a generator](docs/generators.md): the JSON your LLM command reads and prints
 - [Run in CI without an LLM](docs/ci.md): commit the mutants, and CI needs no key

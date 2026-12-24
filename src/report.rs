@@ -1,11 +1,12 @@
 //! The JSON report, and the dismissals a reviewer can pass in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::plan::Mutant;
 use crate::stop::{Failure, Result, Stop, internal};
 use crate::verdict::{Counts, TargetResult, Verdict};
 
@@ -18,6 +19,18 @@ pub enum Status {
     TimedOut,
     CheckFailed,
     Rejected,
+}
+
+impl Status {
+    /// The tests did not notice the mutant.
+    pub fn is_gap(self) -> bool {
+        matches!(self, Self::Survived | Self::NoTests)
+    }
+
+    /// Someone still has to look at it.
+    pub fn is_open(self) -> bool {
+        self.is_gap() || self == Self::TimedOut
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -35,8 +48,36 @@ pub struct MutantResult {
     pub replace: String,
     pub rationale: String,
     pub failed_tests: Vec<String>,
+    /// The same test command failed and then passed on this mutant, so its failure proves nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub flaky: bool,
     pub check_ms: u64,
     pub test_ms: u64,
+}
+
+impl MutantResult {
+    pub fn new(mutant: &Mutant) -> Self {
+        Self {
+            id: String::new(),
+            file: mutant.file.clone(),
+            line: None,
+            status: Status::Rejected,
+            reject_reason: None,
+            dismissed: None,
+            search: mutant.search.clone(),
+            replace: mutant.replace.clone(),
+            rationale: mutant.rationale.clone(),
+            failed_tests: Vec::new(),
+            flaky: false,
+            check_ms: 0,
+            test_ms: 0,
+        }
+    }
+
+    /// A gap that nobody has dismissed.
+    pub fn is_open_gap(&self) -> bool {
+        self.status.is_gap() && self.dismissed.is_none()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -54,6 +95,8 @@ pub struct ConfigInfo {
 #[derive(Debug, Default, Serialize)]
 pub struct PlanInfo {
     pub plan_reused: bool,
+    /// Survivors of an earlier run that no longer fit the code. The generator was asked to write them again.
+    pub outdated_survivors: Vec<Mutant>,
     pub generator: String,
     pub calls: usize,
 }
@@ -65,6 +108,15 @@ pub struct Timing {
     pub total: u64,
 }
 
+/// What `advise` showed to the generator.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TestsShown {
+    pub shown: BTreeSet<String>,
+    /// Only the parts closest to the change fitted.
+    pub partly: BTreeSet<String>,
+    pub left_out: BTreeSet<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub schema: u32,
@@ -74,6 +126,9 @@ pub struct Report {
     pub commits: u64,
     pub config: ConfigInfo,
     pub plan: PlanInfo,
+    pub jobs: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tests: Option<TestsShown>,
     pub verdict: Verdict,
     pub reason: String,
     pub failure: Option<Failure>,
@@ -84,6 +139,8 @@ pub struct Report {
     pub ignored: Vec<Ignored>,
     pub targets: Vec<TargetResult>,
     pub counts: Counts,
+    /// The clean tests passed again after the last kill. `check` skips that run when a mutant survived.
+    pub kills_confirmed: bool,
     pub mutants: Vec<MutantResult>,
     pub timing_ms: Timing,
 }
@@ -121,18 +178,49 @@ pub fn read_dismissals(path: &Path) -> Result<Dismissals> {
     Ok(file.dismissals)
 }
 
+/// Find out before the work starts whether `--out` can take a report. A typing error must not cost the user a file.
+pub fn prepare_out(path: &Path) -> std::result::Result<(), String> {
+    #[derive(Deserialize)]
+    struct Old {
+        tool: String,
+    }
+    let shown = path.display();
+    if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        return Err(format!("--out {shown} names a folder"));
+    }
+    tempfile_beside(path).map_err(|e| format!("cannot write --out {shown}: {e}"))?;
+    let is_ours = match std::fs::symlink_metadata(path) {
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Ok(found) if !found.is_file() => false,
+        Ok(_) => std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Old>(&bytes).ok())
+            .is_some_and(|old| old.tool.starts_with("saboteur ")),
+    };
+    if !is_ours {
+        return Err(format!(
+            "--out {shown} exists and is not a saboteur report, choose another path"
+        ));
+    }
+    Ok(())
+}
+
+fn tempfile_beside(path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    tempfile::NamedTempFile::new_in(dir)
+}
+
 /// Write through a temporary file, so a reader never sees half a document.
 pub fn write_json(
     path: &Path,
     value: &impl Serialize,
 ) -> Result<()> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
     let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(dir)?;
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        let mut file = tempfile_beside(path)?;
         serde_json::to_writer_pretty(&mut file, value)?;
         file.write_all(b"\n")?;
         file.persist(path)?;

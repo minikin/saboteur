@@ -1,6 +1,7 @@
 //! Which lines a change touches. Lines end at `\n` only, as git counts them, and are numbered from 1.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use similar::{Algorithm, DiffTag, capture_diff_slices};
 
@@ -10,29 +11,59 @@ pub fn split(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
 }
 
-/// New-side lines that were added or changed, plus the nearest code on both sides of a pure deletion.
+/// Hidden lines look empty, so code that moves in or out of a test counts as added or removed.
+fn visible<'a>(
+    text: &'a str,
+    hidden: &Lines,
+) -> Vec<&'a str> {
+    let hide = |(index, line)| if hidden.contains(&index) { "\n" } else { line };
+    (1..).zip(split(text)).map(hide).collect()
+}
+
+/// New-side lines with code that were added or changed. Where code only went away, the nearest code on both sides
+/// stands in for it. Blank and hidden lines are not code.
 pub fn touched(
-    base: &str,
-    head: &str,
+    (base, base_hidden): (&str, &Lines),
+    (head, head_hidden): (&str, &Lines),
 ) -> Lines {
-    let (old, new) = (split(base), split(head));
+    let (old, new) = (visible(base, base_hidden), visible(head, head_hidden));
+    let is_code = |line: &str| !line.trim().is_empty();
     let mut lines = Lines::new();
     for op in capture_diff_slices(Algorithm::Myers, &old, &new) {
-        match op.tag() {
-            DiffTag::Equal => {},
-            DiffTag::Delete => {
-                // Blank neighbours cannot carry a mutant, so the nearest lines with code stand in for the removed ones.
-                let at = op.new_range().start;
-                let code = |index: &usize| !new[*index].trim().is_empty();
-                lines.extend((0..at).rev().find(code).map(|index| index + 1));
-                lines.extend((at..new.len()).find(code).map(|index| index + 1));
-            },
-            DiffTag::Insert | DiffTag::Replace => {
-                lines.extend(op.new_range().map(|index| index + 1));
-            },
+        if op.tag() == DiffTag::Equal {
+            continue;
         }
+        let range = op.new_range();
+        let changed: Vec<usize> = range.clone().filter(|&index| is_code(new[index])).collect();
+        if changed.is_empty() && old[op.old_range()].iter().any(|line| is_code(line)) {
+            lines.extend(neighbours(&new, range));
+        }
+        lines.extend(changed.into_iter().map(|index| index + 1));
     }
     lines
+}
+
+/// The nearest code around changed blank lines, which can be part of a string.
+pub fn near_blank_changes(
+    base: &str,
+    (head, hidden): (&str, &Lines),
+) -> Lines {
+    let (old, new) = (split(base), visible(head, hidden));
+    capture_diff_slices(Algorithm::Myers, &old, &new)
+        .iter()
+        .filter(|op| op.tag() != DiffTag::Equal)
+        .flat_map(|op| neighbours(&new, op.new_range()))
+        .collect()
+}
+
+fn neighbours(
+    lines: &[&str],
+    range: Range<usize>,
+) -> impl Iterator<Item = usize> {
+    let code = |index: &usize| !lines[*index].trim().is_empty();
+    let before = (0..range.start).rev().find(code);
+    let after = (range.end..lines.len()).find(code);
+    before.into_iter().chain(after).map(|index| index + 1)
 }
 
 /// True when every line that `edited` changes in `head` is an allowed line. An insertion needs an allowed neighbour.
@@ -69,6 +100,13 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    fn touched(
+        base: &str,
+        head: &str,
+    ) -> Lines {
+        super::touched((base, &Lines::new()), (head, &Lines::new()))
+    }
+
     #[test]
     fn a_removed_guard_leaves_its_neighbours_touched() {
         assert_eq!(touched("a\nguard\nb\n", "a\nb\n"), Lines::from([1, 2]));
@@ -81,6 +119,11 @@ mod tests {
             touched("a\nb\nguard\nc\n", "a\nb\nc\n"),
             Lines::from([2, 3])
         );
+    }
+
+    #[test]
+    fn a_blank_line_beside_another_change_touches_nothing() {
+        assert_eq!(touched("a\nb\nc\n", "a\n\nb\nx\n"), Lines::from([4]));
     }
 
     #[test]
@@ -121,7 +164,7 @@ mod tests {
             let lines = touched(&join(&base), &join(&head));
             let mut rest = base.iter();
             for (index, line) in head.iter().enumerate() {
-                if !lines.contains(&(index + 1)) {
+                if !lines.contains(&(index + 1)) && !line.is_empty() {
                     prop_assert!(rest.any(|b| b == line));
                 }
             }

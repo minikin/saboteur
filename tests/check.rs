@@ -101,6 +101,18 @@ impl Lab {
         git(&self.repo(), &["commit", "-qm", "c"]);
     }
 
+    /// Make the files part of the head commit.
+    fn change(
+        &self,
+        files: &[(&str, &str)],
+    ) {
+        for (name, text) in files {
+            self.write(name, text);
+        }
+        git(&self.repo(), &["add", "-A"]);
+        git(&self.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+    }
+
     fn config(
         &self,
         extra: &str,
@@ -166,7 +178,7 @@ evidence = {{ format = "exit-code", killed = [1], no_tests = [4] }}
             .arg(self.path("report.json"))
             .arg("--cache-dir")
             .arg(self.path("cache"));
-        if name == "check" {
+        if name != "baseline" {
             command.arg("--plan").arg(self.path("plan.json"));
         }
         command
@@ -288,6 +300,7 @@ fn a_survivor_is_replayed_without_a_call_until_a_test_kills_it() {
     lab.commit();
     let (code, report) = check();
     assert_eq!((code, lab.calls()), (1, 2), "{report:#}");
+    assert_eq!(report["plan"]["plan_reused"], false);
 
     lab.write("test.sh", TEST);
     lab.commit();
@@ -408,6 +421,15 @@ fn a_dismissed_survivor_no_longer_blocks_but_is_not_a_kill() {
         ),
         (0, &json!(1), &json!(2))
     );
+    // The dismissal ends when the file changes, and the survivor comes back.
+    lab.change(&[("src/limit.sh", &HEAD.replace("limit is 3", "the limit"))]);
+    lab.generator(&answer(&both[..2]));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
 }
 
 #[test]
@@ -453,6 +475,11 @@ fn a_file_without_a_rule_blocks_and_is_named() {
 #[test]
 fn a_change_without_runtime_effect_is_not_applicable() {
     let lab = Lab::new();
+    let text = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let command = "test = [[\"sh\", \"test.sh\"]]";
+    let normalize = format!("{command}\nnormalize = [\"sed\", \"/^$/d\"]");
+    lab.write("saboteur.toml", &text.replace(command, &normalize));
+    lab.commit();
     lab.write("notes.md", "x\n");
     lab.write("src/limit.sh", &format!("{HEAD}\n\n"));
     lab.commit();
@@ -485,7 +512,8 @@ fn a_removed_guard_is_tested() {
 
 #[test]
 fn a_bad_generator_blocks() {
-    for bad in ["not json", "{\"schema\": 1, \"mutants\": []}", ""] {
+    let newer = answer(&[mutant("-lt 3", "-le 3")]).replace("\"schema\":1", "\"schema\":2");
+    for bad in ["not json", "{\"schema\": 1, \"mutants\": []}", "", &newer] {
         let lab = Lab::new();
         lab.generator(bad);
         let (code, report) = lab.check();
@@ -855,6 +883,7 @@ fn the_cache_falls_back_to_home_and_the_report_names_the_config() {
         .arg("--out")
         .arg(lab.path("report.json"))
         .current_dir(lab.dir.path())
+        .env_remove("SABOTEUR_CACHE")
         .env("XDG_CACHE_HOME", "")
         .env("HOME", lab.dir.path());
     let (code, report) = lab.finish(command);
@@ -947,6 +976,2611 @@ fn a_hanging_mutant_ends_with_the_total_time() {
         "mutant_floor_secs = 50\ntotal_secs = 2",
     );
     let started = Instant::now();
-    assert_eq!(lab.check_with(&config).0, 3);
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(code, 3, "{report:#}");
+    assert_eq!(report["failure"]["stage"], "budget", "{report:#}");
     assert!(started.elapsed().as_secs() < 30);
+}
+
+/// Cargo refuses `-p name` when a dependency has the same name as the package under test.
+#[test]
+fn a_dependency_with_the_same_name_does_not_hide_the_package() {
+    let lab = Lab::new();
+    for dir in ["krate/src", "old/src"] {
+        fs::create_dir_all(lab.repo().join(dir)).unwrap();
+    }
+    lab.write(
+        "krate/Cargo.toml",
+        "[package]\nname = \"same\"\nversion = \"0.2.0\"\nedition = \"2021\"\n\
+         [dev-dependencies]\nold = { package = \"same\", path = \"../old\" }\n[workspace]\n",
+    );
+    lab.write(
+        "old/Cargo.toml",
+        "[package]\nname = \"same\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    lab.write("old/src/lib.rs", "");
+    lab.write("krate/src/lib.rs", "pub fn a() -> u8 { 1 }\n");
+    lab.write(".gitignore", "target\nCargo.lock\n");
+    let config = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let target = "\n[[target]]\nname = \"rust\"\nroot = \"krate\"\nlanguage = \"rust\"\ninclude = [\"src/*.rs\"]\n\
+        test = [[\"cargo\", \"test\", \"--quiet\", \"--offline\", \"-p\", \"{package}\", \"--lib\"], \
+        [\"sh\", \"-c\", \"case '{module}' in *odule*) exit 101;; esac\"]]\n\
+        evidence = { format = \"exit-code\", killed = [101] }\n";
+    lab.write("saboteur.toml", &(config + target));
+    lab.commit();
+    lab.write(
+        "krate/src/lib.rs",
+        "pub fn a() -> u8 { 2 }\n#[cfg(test)]\nmod t { #[test] fn z() { assert_eq!(super::a(), 2) } }\n",
+    );
+    lab.commit();
+    lab.generator(&answer(&[
+        json!({"file": "krate/src/lib.rs", "search": "{ 2 }", "replace": "{ 3 }"}),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["counts"]["killed"], 1);
+}
+
+/// The committed config with `tests`, which `advise` needs.
+fn with_tests(
+    lab: &Lab,
+    tests: &str,
+) -> PathBuf {
+    lab.config_with(
+        "name = \"shell\"",
+        &format!("name = \"shell\"\ntests = [{tests}]"),
+    )
+}
+
+fn advise(
+    lab: &Lab,
+    config: &Path,
+) -> (i32, Value) {
+    let mut command = lab.command("advise");
+    command.arg("--config").arg(config);
+    lab.finish(command)
+}
+
+#[test]
+fn advice_is_written_with_the_tests_and_closed_gaps_are_replayed() {
+    let lab = Lab::new();
+    let config = with_tests(&lab, "\"*.sh\"]\nprompt_hints = [\"Mind the limit\"");
+    let full = fs::read_to_string(lab.repo().join("test.sh")).unwrap();
+    lab.write("test.sh", ". ./src/limit.sh\nallow 9 && exit 1\nexit 0\n");
+    git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+
+    let mut command = lab.command("advise");
+    let out = command.arg("--config").arg(&config).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.starts_with("GAPS: the tests missed 2 of 2 mutant(s)"));
+    assert!(text.contains("src/limit.sh:3: survived\n  r\n  - -lt 3\n  + -le 3\n"));
+    let report: Value =
+        serde_json::from_slice(&fs::read(lab.path("report.json")).unwrap()).unwrap();
+    assert_eq!(report["verdict"], "GAPS");
+    assert_eq!(report["tests"]["shown"], json!(["test.sh"]));
+    let request = fs::read_to_string(lab.path("request")).unwrap();
+    assert!(request.contains("allow 9") && !request.contains("hidden from you"));
+    assert!(request.contains("Mind the limit"));
+    // The generator still cannot look around on its own.
+    assert_eq!(fs::read_to_string(lab.path("seen")).unwrap(), "");
+
+    lab.write("test.sh", &full);
+    git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+    let (code, report) = advise(&lab, &config);
+    assert_eq!(
+        (code, &report["verdict"], lab.calls()),
+        (0, &json!("NO_GAPS_FOUND"), 1),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn advice_never_counts_in_a_check() {
+    let lab = Lab::new();
+    // The name of the generator is optional, so the plan must be told apart without it.
+    let nameless = answer(&[mutant("-lt 3", "-le 3"), mutant("-lt 3", "-lt 2")]);
+    lab.generator(&nameless.replace("\"generator\":\"fake\",", ""));
+    let config = with_tests(&lab, "\"*.sh\"");
+    for (first, second) in [("advise", "check"), ("check", "advise")] {
+        let _ = fs::remove_file(lab.path("plan.json"));
+        let run = |name: &str| {
+            let mut command = lab.command(name);
+            command.arg("--config").arg(&config);
+            lab.finish(command)
+        };
+        assert_eq!(run(first).0, 0);
+        let plan = fs::read(lab.path("plan.json")).unwrap();
+        let (code, message) = run(second);
+        assert_eq!(code, 2, "{message}");
+        assert!(
+            message
+                .as_str()
+                .unwrap()
+                .contains("made by the other command")
+        );
+        assert_eq!(fs::read(lab.path("plan.json")).unwrap(), plan);
+        assert!(!lab.path("report.json").exists());
+    }
+}
+
+#[test]
+fn advise_needs_test_files_to_show() {
+    let lab = Lab::new();
+    let (code, message) = lab.finish(lab.command("advise"));
+    assert_eq!(code, 2);
+    assert!(
+        message
+            .as_str()
+            .unwrap()
+            .contains("needs `tests` in target \"shell\"")
+    );
+
+    let (code, report) = advise(&lab, &with_tests(&lab, "\"spec/**\""));
+    assert_eq!(
+        (code, &report["failure"]["stage"], lab.calls()),
+        (4, &json!("no_test_files"), 0),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn advice_from_a_run_that_proves_nothing_is_blocked() {
+    let lab = Lab::new();
+    let config = with_tests(&lab, "\"*.sh\"");
+    lab.generator(&answer(&[mutant("nowhere", "x")]));
+    let (code, report) = advise(&lab, &config);
+    assert_eq!(
+        (code, &report["failure"]["stage"], lab.calls()),
+        (4, &json!("too_few_kills"), 1)
+    );
+
+    lab.write("test.sh", "exit 1\n");
+    git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+    let (code, report) = advise(&lab, &config);
+    assert_eq!((code, &report["failure"]["stage"]), (4, &json!("baseline")));
+}
+
+#[test]
+fn advise_shows_the_tests_inside_a_changed_rust_file() {
+    let lab = Lab::new();
+    lab.write("src/a.rs", "fn a() -> u8 { 1 }\n");
+    lab.commit();
+    lab.write(
+        "src/a.rs",
+        "fn a() -> u8 { 2 }\n#[cfg(test)]\nmod t { fn inner() {} }\n",
+    );
+    lab.commit();
+    lab.generator(&answer(&[
+        json!({"file": "src/a.rs", "search": "{ 2 }", "replace": "{ 3 }"}),
+    ]));
+    let config = lab.config_with(
+        "name = \"shell\"\ninclude = [\"src/*.sh\"]",
+        "name = \"rust\"\nlanguage = \"rust\"\ntests = []\ninclude = [\"src/*.rs\"]",
+    );
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text.replace("\"-n\", ", "\"-c\", \"true\", ")).unwrap();
+    let (code, report) = advise(&lab, &config);
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("GAPS")),
+        "{report:#}"
+    );
+    let request = fs::read_to_string(lab.path("request")).unwrap();
+    let (code, tests) = request.split_once("EXISTING TESTS").unwrap();
+    assert!(!code.contains("fn inner") && tests.contains("fn inner"));
+}
+
+/// Four edits of the guard. Two are killed and two survive.
+fn four_mutants() -> String {
+    answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 03"),
+        mutant("-lt 3", "-lt 2"),
+        mutant("-lt 3", "-lt 003"),
+    ])
+}
+
+fn with_jobs(
+    lab: &Lab,
+    name: &str,
+    jobs: &str,
+) -> (i32, Value) {
+    let mut command = lab.command(name);
+    command.args(["--jobs", jobs]);
+    lab.finish(command)
+}
+
+fn use_test(
+    lab: &Lab,
+    text: &str,
+) {
+    lab.write("test.sh", text);
+    git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+}
+
+#[test]
+fn parallel_runs_give_the_same_report_in_the_same_order() {
+    let lab = Lab::new();
+    lab.generator(&four_mutants());
+    let statuses = |jobs: &str| {
+        let _ = fs::remove_file(lab.path("plan.json"));
+        let (code, report) = with_jobs(&lab, "check", jobs);
+        assert_eq!(code, 1, "{report:#}");
+        let list = report["mutants"].as_array().unwrap().iter();
+        list.map(|m| (m["replace"].clone(), m["status"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let alone = statuses("1");
+    let wanted = ["killed", "survived", "killed", "survived"];
+    assert!(alone.iter().zip(wanted).all(|((_, status), w)| status == w));
+    assert_eq!(statuses("3"), alone);
+    assert_eq!(with_jobs(&lab, "check", "0").0, 2);
+    assert_eq!(with_jobs(&lab, "check", "65").0, 2);
+}
+
+#[test]
+fn parallel_mutants_really_run_at_the_same_time() {
+    let lab = Lab::new();
+    let meet = lab.path("meet");
+    // A mutant waits until a second one has started. One at a time, this never happens.
+    let script = format!(
+        "grep -q -e '-lt 3 ' src/limit.sh && exit 0\nmkdir -p {0}; : > {0}/$$\n\
+         for i in 1 2 3 4 5 6 7 8; do [ $(ls {0} | wc -l) -ge 2 ] && exit 1; sleep 0.2; done\nexit 0\n",
+        meet.display()
+    );
+    use_test(&lab, &script);
+    let (code, report) = with_jobs(&lab, "check", "2");
+    assert_eq!(
+        (code, &report["counts"]["killed"]),
+        (0, &json!(2)),
+        "{report:#}"
+    );
+}
+
+/// A script that fails when two copies of it run at the same time. Copies only count each other, because `mkdir` of
+/// Ubuntu 26.04 can succeed in both.
+fn clash(lab: &Lab) -> String {
+    let script = "cd {dir}/clash\n: > copies/$$\necho >> runs\n\
+        tries=1; [ $(wc -l < runs) -gt $(cat alone) ] && tries=600\n\
+        while [ $tries -gt 0 ]; do\n\
+        [ $(ls copies | wc -l) -ge 2 ] && { echo syntax error; exit 1; }\n\
+        sleep 0.1; tries=$((tries - 1))\ndone\nrm copies/$$\n";
+    let path = lab.path("clash.sh");
+    let dir = lab.dir.path().display().to_string();
+    fs::write(&path, script.replace("{dir}", &dir)).unwrap();
+    path.display().to_string()
+}
+
+/// Start to count again. The first copies run alone, and each later one waits up to a minute for its neighbour. A number
+/// that is too low only costs time, but one that is too high lets two copies miss each other.
+fn first_alone(
+    lab: &Lab,
+    copies: usize,
+) {
+    let dir = lab.path("clash");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("copies")).unwrap();
+    fs::write(dir.join("alone"), copies.to_string()).unwrap();
+}
+
+#[test]
+fn tests_that_break_each_other_never_pass() {
+    let lab = Lab::new();
+    // Any second copy fails, on clean code and on mutants alike.
+    use_test(&lab, &format!("sh {}\n", clash(&lab)));
+    first_alone(&lab, 1000);
+    assert_eq!(with_jobs(&lab, "check", "1").0, 1);
+    for name in ["check", "baseline"] {
+        first_alone(&lab, 1);
+        let (code, report) = with_jobs(&lab, name, "2");
+        assert_eq!(
+            (code, &report["failure"]["stage"]),
+            (4, &json!("baseline")),
+            "{report:#}"
+        );
+        assert!(report["reason"].as_str().unwrap().contains("--jobs 1"));
+    }
+}
+
+#[test]
+fn parallel_jobs_have_their_own_temporary_and_build_folders() {
+    let lab = Lab::new();
+    let log = lab.path("folders");
+    let script = format!(
+        "echo \"${{TMPDIR:-none}} ${{CARGO_TARGET_DIR:-none}} $CARGO_BUILD_BUILD_DIR\" >> {}\n\
+         mkdir \"${{TMPDIR:-/tmp}}/fixed-name\" || exit 1\nsleep 0.3\nrmdir \"$TMPDIR/fixed-name\"\nexit 0\n",
+        log.display()
+    );
+    use_test(&lab, &script);
+    let config = lab.config_with(
+        "name = \"shell\"",
+        "name = \"shell\"\nlanguage = \"rust\"\nenv = { TMPDIR = \"/nowhere\" }",
+    );
+    lab.write("src/a.rs", "fn a() {}\n");
+    git(&lab.repo(), &["add", "-A"]);
+    git(&lab.repo(), &["commit", "-qm", "c"]);
+    lab.write("src/a.rs", "fn a() { b() }\n");
+    lab.commit();
+    let text = fs::read_to_string(&config).unwrap();
+    let text = text
+        .replace("src/*.sh", "src/*.rs")
+        .replace("\"-n\", ", "\"-c\", \"true\", ");
+    fs::write(&config, text).unwrap();
+    let mut command = lab.command("baseline");
+    command.args(["--jobs", "2", "--config"]).arg(&config);
+    command.env("CARGO_TARGET_DIR", "/one/for/all");
+    let (code, report) = lab.finish(command);
+    assert_eq!(code, 0, "{report:#}");
+    let lines: Vec<Vec<String>> = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| l.split(' ').map(str::to_owned).collect())
+        .collect();
+    for column in 0..3 {
+        let mut values: Vec<_> = lines.iter().map(|l| &l[column]).collect();
+        values.sort();
+        values.dedup();
+        assert_eq!(values.len(), 2, "{lines:?}");
+    }
+    assert!(!lines.concat().contains(&"/one/for/all".to_owned()));
+}
+
+#[test]
+fn a_failure_in_one_job_stops_the_others() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[
+        mutant("[ \"$1\" -lt 3 ]", "sleep 60"),
+        mutant("[ \"$1\" -lt 3 ]", "exit 7"),
+    ]));
+    let config = lab.config_with("mutant_floor_secs = 2", "mutant_floor_secs = 50");
+    let mut command = lab.command("check");
+    command.args(["--jobs", "2", "--config"]).arg(&config);
+    let started = Instant::now();
+    let (code, report) = lab.finish(command);
+    assert_eq!(
+        (
+            code,
+            &report["failure"]["stage"],
+            &report["failure"]["exit_code"]
+        ),
+        (4, &json!("test"), &json!(7)),
+        "{report:#}"
+    );
+    assert!(started.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn an_environment_that_breaks_during_a_parallel_run_blocks() {
+    let lab = Lab::new();
+    let flag = lab.path("broken");
+    // The first mutant breaks the machine for good, so everything after it looks killed.
+    use_test(
+        &lab,
+        &format!(
+            "[ ! -e {0} ] || exit 1\ngrep -q -e '-lt 3 ' src/limit.sh || : > {0}\n[ ! -e {0} ]\n",
+            flag.display()
+        ),
+    );
+    let (code, report) = with_jobs(&lab, "check", "2");
+    assert_eq!(
+        (code, &report["verdict"]),
+        (4, &json!("BLOCKED")),
+        "{report:#}"
+    );
+}
+
+/// Two changed files that do not fit in one request.
+fn two_requests(lab: &Lab) -> PathBuf {
+    lab.write("src/z.sh", "echo 1\n");
+    git(&lab.repo(), &["add", "-A"]);
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+    lab.config_with("[limits]", "[limits]\nprompt_bytes = 170")
+}
+
+#[test]
+fn a_large_change_asks_the_generator_several_times_at_once() {
+    let lab = Lab::new();
+    let config = two_requests(&lab);
+    let root = lab.dir.path().display();
+    // Each call waits for the other one, then answers for its own file.
+    let script = format!(
+        "#!/bin/sh\nfile=limit; from='-lt 3'; to='-lt 2'\n\
+         grep -q 'FILE src/z.sh' && {{ file=z; from='echo 1'; to='exit 1'; }}\n: > {root}/call-$file\n\
+         for i in 1 2 3 4 5 6 7 8 9; do [ -e {root}/call-z ] && [ -e {root}/call-limit ] && break; sleep 0.3; done\n\
+         [ $i -lt 9 ] || exit 1\n\
+         echo '{{\"schema\":1,\"mutants\":[{{\"file\":\"src/'$file'.sh\",\"search\":\"'$from'\",\"replace\":\"'$to'\"}}]}}'\n"
+    );
+    fs::write(lab.path("generator"), script).unwrap();
+    let (_, report) = lab.check_with(&config);
+    let files: Vec<_> = report["mutants"].as_array().unwrap()[..2]
+        .iter()
+        .map(|m| m["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, ["src/limit.sh", "src/z.sh"], "{report:#}");
+}
+
+#[test]
+fn the_other_clones_are_built_while_the_generator_works() {
+    let lab = Lab::new();
+    let root = lab.dir.path().display();
+    let script = format!(
+        "#!/bin/sh\nfor i in 1 2 3 4 5 6 7 8 9; do ls {root}/cache/*/clone-1/src/limit.sh && break; sleep 0.3; done \
+         > {root}/found 2>/dev/null\ncat {root}/answer\n"
+    );
+    fs::write(lab.path("generator"), script).unwrap();
+    assert_eq!(with_jobs(&lab, "check", "2").0, 0);
+    assert!(
+        fs::read_to_string(lab.path("found"))
+            .unwrap()
+            .contains("clone-1")
+    );
+    // Two mutants cannot keep more than two clones busy, however many jobs are allowed.
+    assert_eq!(with_jobs(&lab, "check", "64").0, 0);
+    let home = fs::read_dir(lab.path("cache"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(!home.path().join("clone-2").exists());
+}
+
+#[test]
+fn a_run_that_waited_for_another_one_keeps_its_survivor() {
+    let lab = Lab::new();
+    use_test(
+        &lab,
+        ". ./src/limit.sh\nsleep 1\nallow 1 || exit 1\nallow 9 && exit 1\nexit 0\n",
+    );
+    lab.generator(&answer(&[mutant("-lt 3", "-le 3")]));
+    let mut one = lab.command("check").spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let mut two = lab.command("check").spawn().unwrap();
+    while lab.calls() == 0 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    // The second run would get only mutants that die.
+    let easy = [mutant("-lt 3", "-lt 1"), mutant("-lt 3", "-gt 3")];
+    fs::write(lab.path("answer"), answer(&easy)).unwrap();
+    assert_eq!(one.wait().unwrap().code(), Some(1));
+    assert_eq!(two.wait().unwrap().code(), Some(1));
+    let plan = fs::read_to_string(lab.path("plan.json")).unwrap();
+    assert!(plan.contains("-le 3"));
+}
+
+#[test]
+fn an_error_while_screening_keeps_the_survivor_before_it() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-lt 03"),
+        mutant("-lt 3", "-lt 999"),
+    ]));
+    let normalize = "name = \"shell\"\n\
+        normalize = [\"sh\", \"-c\", 't=$(cat); case $t in *999*) kill -9 $$;; esac; echo \"$t\"']";
+    let (code, report) = lab.check_with(&lab.config_with("name = \"shell\"", normalize));
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+    assert_eq!(report["failure"]["stage"], "baseline");
+}
+
+#[test]
+fn a_setup_that_fills_the_build_folder_runs_again_for_another_folder() {
+    let lab = Lab::new();
+    lab.write("src/a.rs", "fn a() {}\n");
+    lab.commit();
+    lab.write("src/a.rs", "fn a() { b() }\n");
+    lab.commit();
+    let config = lab.config_with(
+        "name = \"shell\"\ninclude = [\"src/*.sh\"]",
+        "name = \"rust\"\nlanguage = \"rust\"\ninclude = [\"src/*.rs\"]\n\
+         setup = [{ run = [\"sh\", \"-c\", \"mkdir -p ${CARGO_TARGET_DIR:-x} && touch ${CARGO_TARGET_DIR:-x}/made\"], \
+         inputs = [\"test.sh\"] }]",
+    );
+    let text = fs::read_to_string(&config).unwrap();
+    let text = text
+        .replace("[\"sh\", \"-n\", \"{file}\"]", "[\"true\"]")
+        .replace(
+            "[\"sh\", \"test.sh\"]",
+            "[\"sh\", \"-c\", \"test -e ${CARGO_TARGET_DIR:-x}/made || test ! $CARGO_TARGET_DIR\"]",
+        );
+    fs::write(&config, text).unwrap();
+    for jobs in ["1", "2", "2", "1"] {
+        let mut command = lab.command("baseline");
+        command.args(["--jobs", jobs, "--config"]).arg(&config);
+        let (code, report) = lab.finish(command);
+        assert_eq!(code, 0, "{jobs}: {report:#}");
+    }
+}
+
+#[test]
+fn advice_does_not_hide_a_mutant_that_ran_out_of_time() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("[ \"$1\" -lt 3 ]", "sleep 60"),
+    ]));
+    let (code, report) = advise(&lab, &with_tests(&lab, "\"*.sh\""));
+    assert_eq!(
+        (code, &report["verdict"]),
+        (4, &json!("BLOCKED")),
+        "{report:#}"
+    );
+    assert!(
+        report["reason"]
+            .as_str()
+            .unwrap()
+            .contains("1 mutant(s) ran out of time")
+    );
+}
+
+#[test]
+fn a_reader_that_closes_the_pipe_does_not_change_the_result() {
+    let lab = Lab::new();
+    use_test(&lab, "exit 0\n");
+    let long = "x".repeat(200_000);
+    let gap =
+        json!({"file": "src/limit.sh", "search": "-lt 3", "replace": "-lt 2", "rationale": long});
+    lab.generator(&answer(&[gap]));
+    let mut command = lab.command("advise");
+    command.arg("--config").arg(with_tests(&lab, "\"*.sh\""));
+    let mut child = command
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn a_failed_setup_still_reports_the_change() {
+    let lab = Lab::new();
+    let config = lab.config_with(
+        "name = \"shell\"",
+        "name = \"shell\"\nsetup = [{ run = [\"false\"] }]",
+    );
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["changed_lines"]),
+        (4, &json!(2)),
+        "{report:#}"
+    );
+    assert_eq!(report["targets"][0]["name"], "shell");
+    assert_eq!(report["diff_id"], lab.check().1["diff_id"]);
+}
+
+#[test]
+fn advise_reads_the_tests_before_they_run() {
+    let lab = Lab::new();
+    use_test(&lab, "rm test.sh\nexit 0\n");
+    let (code, report) = advise(&lab, &with_tests(&lab, "\"*.sh\""));
+    // The runner is gone for the mutants, but the request was written with it.
+    assert_eq!(lab.calls(), 1, "{code} {report:#}");
+}
+
+#[test]
+fn all_clones_share_one_time_limit_for_the_clean_code() {
+    let lab = Lab::new();
+    use_test(&lab, "sleep 1\nexit 0\n");
+    let setup = "name = \"shell\"\nsetup = [{ run = [\"sleep\", \"2\"] }]";
+    let config = lab.config_with("name = \"shell\"", setup);
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace("[limits]", "[limits]\nbaseline_secs = 5"),
+    )
+    .unwrap();
+    let mut command = lab.command("baseline");
+    command.args(["--jobs", "2", "--config"]).arg(&config);
+    // Setup and tests, setup of the second clone, and the tests side by side take 6 seconds.
+    let (code, report) = lab.finish(command);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn tests_that_break_each_other_only_in_part_are_noticed_after_the_run() {
+    let lab = Lab::new();
+    let shared = lab.path("shared");
+    fs::create_dir(&shared).unwrap();
+    // In step, two copies never meet. Shifted against each other, the end of one sees the start of the other.
+    let script = format!(
+        ". ./src/limit.sh\ntrap 'rm -f {0}/$$' EXIT\n: > {0}/$$\nsleep 0.5\nallow 3 && exit 1\nsleep 0.5\n\
+         allow 2 || exit 1\nrm {0}/$$\nsleep 0.2\nfor i in 1 2 3 4 5; do [ $(ls {0} | wc -l) = 0 ] || exit 1; sleep 0.1; done\n\
+         exit 0\n",
+        shared.display()
+    );
+    use_test(&lab, &script);
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 03"),
+        mutant("-lt 3", "-lt 2"),
+    ]));
+    assert_eq!(with_jobs(&lab, "check", "1").0, 1);
+    let (code, report) = with_jobs(&lab, "check", "2");
+    assert_ne!(code, 0, "{report:#}");
+}
+
+#[test]
+fn a_new_test_inside_a_rust_file_needs_no_new_mutants() {
+    let lab = Lab::new();
+    lab.write("src/a.rs", "fn a() -> u8 { 1 }\n");
+    lab.commit();
+    let head = "fn a() -> u8 { 2 }\n";
+    lab.write("src/a.rs", head);
+    lab.commit();
+    let edit = |to: &str| json!({"file": "src/a.rs", "search": "-> u8 { 2 }", "replace": format!("-> u8 {{ {to} }}")});
+    lab.generator(&answer(&[edit("3"), edit("4")]));
+    let config = lab.config_with(
+        "name = \"shell\"\ninclude = [\"src/*.sh\"]",
+        "name = \"rust\"\nlanguage = \"rust\"\ninclude = [\"src/*.rs\"]",
+    );
+    let text = fs::read_to_string(&config).unwrap();
+    let text = text
+        .replace("[\"sh\", \"-n\", \"{file}\"]", "[\"true\"]")
+        // The survivor `4` is killed once the new test is there.
+        .replace(
+            "[\"sh\", \"test.sh\"]",
+            "[\"sh\", \"-c\", \"! grep -q '{ 3 }' {file} && { ! grep -q '{ 4 }' {file} || ! grep -q 'fn t' {file}; }\"]",
+        );
+    fs::write(&config, text).unwrap();
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["counts"]["killed"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+
+    lab.write(
+        "src/a.rs",
+        &format!(
+            "#[cfg(test)]\nmod first {{}}\n\n{head}\n#[cfg(test)]\nmod tests {{ fn t() {{}} }}\n"
+        ),
+    );
+    git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["counts"]["killed"], lab.calls()),
+        (0, &json!(2), 1),
+        "{report:#}"
+    );
+
+    lab.write("src/a.rs", "fn a() -> u8 { 2 }\nfn b() {}\n");
+    git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+    lab.check_with(&config);
+    assert!(lab.calls() > 1, "changed code needs new mutants");
+}
+
+#[test]
+fn a_survivor_does_not_hide_a_timeout_in_the_summary() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-lt 03"),
+        mutant("[ \"$1\" -lt 3 ]", "sleep 60"),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(code, 1);
+    assert!(
+        report["reason"]
+            .as_str()
+            .unwrap()
+            .ends_with("1 ran out of time"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_guard_replaced_by_an_empty_line_is_tested() {
+    let lab = Lab::new();
+    lab.write("src/limit.sh", "allow() {\n\n  [ \"$1\" -lt 3 ]\n}\n");
+    lab.commit();
+    lab.write("src/limit.sh", "allow() {\n\n\n}\n");
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_ne!(code, 0, "{report:#}");
+}
+
+#[test]
+fn splitting_an_operator_is_a_runtime_change() {
+    let lab = Lab::new();
+    fs::create_dir(lab.repo().join("rust")).unwrap();
+    lab.write("rust/a.rs", "fn a(x: bool, y: bool) -> bool { x && y }\n");
+    lab.config(
+        "[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+         test = [[\"true\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+    lab.commit();
+    lab.write("rust/a.rs", "fn a(x: bool, y: bool) -> bool { x & &y }\n");
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_ne!(code, 0, "{report:#}");
+}
+
+#[test]
+fn production_code_replaced_by_tests_is_tested() {
+    let lab = Lab::new();
+    fs::create_dir(lab.repo().join("rust")).unwrap();
+    lab.write(
+        "rust/a.rs",
+        "struct A;\nimpl Drop for A { fn drop(&mut self) { b() } }\n",
+    );
+    lab.config(
+        "[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+         test = [[\"true\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+    lab.commit();
+    lab.write("rust/a.rs", "struct A;\n#[cfg(test)]\nmod tests {}\n");
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_ne!(code, 0, "{report:#}");
+}
+
+#[test]
+fn waiting_for_the_other_clones_takes_nothing_from_the_mutants() {
+    let lab = Lab::new();
+    let setup = "name = \"shell\"\nsetup = [{ run = [\"sleep\", \"3\"] }]";
+    let config = lab.config_with("name = \"shell\"", setup);
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace("[limits]", "[limits]\ntotal_secs = 2"),
+    )
+    .unwrap();
+    let mut command = lab.command("check");
+    command.args(["--jobs", "2", "--config"]).arg(&config);
+    let (code, report) = lab.finish(command);
+    assert_eq!(code, 0, "{report:#}");
+}
+
+#[test]
+fn a_new_file_with_only_comments_is_not_a_runtime_change() {
+    let lab = Lab::new();
+    fs::create_dir(lab.repo().join("rust")).unwrap();
+    lab.config(
+        "[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+         test = [[\"true\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+    lab.commit();
+    lab.write("rust/a.rs", "// Nothing here yet.\n");
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["ignored"][0]["rule"]),
+        (0, &json!("no runtime change")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn one_answer_counts_only_up_to_the_limit() {
+    let lab = Lab::new();
+    lab.generator(&four_mutants());
+    let config = lab.config_with(
+        "[limits]\n",
+        "[limits]\nmutants_per_call = 1\nmin_killed = 1\n",
+    );
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["mutants"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn advice_from_a_run_that_breaks_after_a_gap_is_blocked() {
+    let lab = Lab::new();
+    // The first mutant survives, the second one breaks the test tool.
+    use_test(&lab, "grep -q -e '-lt 2' src/limit.sh && exit 9\nexit 0\n");
+    let (code, report) = advise(&lab, &with_tests(&lab, "\"*.sh\""));
+    assert_eq!(report["counts"]["survived"], 1, "{report:#}");
+    assert_eq!((code, &report["verdict"]), (4, &json!("BLOCKED")));
+}
+
+#[test]
+fn an_executable_test_file_is_shown_too() {
+    let lab = Lab::new();
+    let file = lab.repo().join("test.sh");
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+    let (code, report) = advise(&lab, &with_tests(&lab, "\"*.sh\""));
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["tests"]["shown"], json!(["test.sh"]));
+}
+
+#[test]
+fn checks_that_break_each_other_block_a_parallel_run() {
+    let lab = Lab::new();
+    let check = format!("check = [\"sh\", {:?}]", clash(&lab));
+    // Each clone runs the check once by itself, the second one while the generator works.
+    first_alone(&lab, 2);
+    let config = lab.config_with("check = [\"sh\", \"-n\", \"{file}\"]", &check);
+    let mut command = lab.command("check");
+    command.args(["--jobs", "2", "--config"]).arg(&config);
+    let (code, report) = lab.finish(command);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_test_command_without_tests_does_not_hide_a_survivor() {
+    let lab = Lab::new();
+    let config = lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        "test = [[\"true\"], [\"sh\", \"-c\", \"exit 4\"]]",
+    );
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["mutants"][0]["status"]),
+        (1, &json!("survived")),
+        "{report:#}"
+    );
+}
+
+/// A second changed file, and a mutant in each of the two.
+fn two_files(
+    lab: &Lab,
+    test: &str,
+) -> PathBuf {
+    lab.write("src/z.sh", "echo 1\n");
+    git(&lab.repo(), &["add", "-A"]);
+    use_test(lab, test);
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 2"),
+        json!({"file": "src/z.sh", "search": "echo 1", "replace": "exit 1"}),
+    ]));
+    lab.config_with("\"test.sh\"]]", "\"test.sh\", \"{file}\"]]")
+}
+
+#[test]
+fn every_file_with_a_kill_is_tested_again_after_the_run() {
+    let lab = Lab::new();
+    let log = lab.path("runs");
+    // The second file passes its first clean run. After that, everything about it fails.
+    let test = format!(
+        "[ $1 = src/z.sh ] || {{ {}; }}\necho x >> {1}\n[ $(wc -l < {1}) -lt 2 ] || exit 1\n",
+        ". ./src/limit.sh; allow 2 || exit 1; allow 3 && exit 1; exit 0",
+        log.display()
+    );
+    let config = two_files(&lab, &test);
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(report["counts"]["killed"], 3, "{report:#}");
+    assert_eq!((code, &report["failure"]["stage"]), (4, &json!("baseline")));
+}
+
+#[test]
+fn every_file_is_proved_side_by_side() {
+    let lab = Lab::new();
+    // Only the tests of the second file break each other.
+    let test = format!(
+        "[ $1 = src/z.sh ] || {{ grep -q -e '-lt 3' src/limit.sh; exit; }}\n\
+         sh {0} || exit 1\n. ./src/z.sh\n",
+        clash(&lab)
+    );
+    let config = two_files(&lab, &test);
+    // `check` tests only the first file before the clones run side by side, `baseline` tests both.
+    for (name, alone) in [("check", 0), ("baseline", 1)] {
+        first_alone(&lab, alone);
+        let mut command = lab.command(name);
+        command.args(["--jobs", "2", "--config"]).arg(&config);
+        let (code, report) = lab.finish(command);
+        assert_eq!(
+            (code, &report["failure"]["stage"], &report["mutants"]),
+            (4, &json!("baseline"), &json!([])),
+            "{name}: {report:#}"
+        );
+    }
+}
+
+#[test]
+fn another_base_asks_for_mutants_on_its_own_lines() {
+    let lab = Lab::new();
+    lab.write("test.sh", "sh src/limit.sh | grep -q x && exit 1\nexit 0\n");
+    for text in ["echo 1\necho 2\n", "echo a\necho 2\n", "echo a\necho b\n"] {
+        lab.write("src/limit.sh", text);
+        lab.commit();
+    }
+    lab.generator(&answer(&[
+        mutant("echo a", "echo x"),
+        mutant("echo b", "echo x"),
+    ]));
+    let config = with_tests(&lab, "\"*.sh\"");
+    for (base, calls, tested) in [("main~1", 1, 1), ("main~2", 2, 2)] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+        command
+            .args(["advise", "--base", base, "--head", "main", "--repo"])
+            .arg(lab.repo())
+            .arg("--config")
+            .arg(&config);
+        for (flag, name) in [
+            ("--plan", "plan.json"),
+            ("--out", "report.json"),
+            ("--cache-dir", "cache"),
+        ] {
+            command.arg(flag).arg(lab.path(name));
+        }
+        let (code, report) = lab.finish(command);
+        assert_eq!((code, lab.calls()), (0, calls), "{report:#}");
+        assert_eq!(report["counts"]["killed"], tested, "{report:#}");
+    }
+}
+
+#[test]
+fn a_dismissed_diff_is_open_again_when_any_file_changes() {
+    let lab = Lab::new();
+    let config = two_files(&lab, "exit 0\n");
+    lab.generator(&answer(&[mutant("nowhere", "x")]));
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(code, 4, "{report:#}");
+    assert_eq!(lab.dismiss(&report["diff_id"]).0, 0);
+    lab.write("src/z.sh", "echo 2\n");
+    git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+    assert_eq!(lab.dismiss(&report["diff_id"]).0, 4);
+}
+
+#[test]
+fn advise_needs_the_tests_of_every_changed_target() {
+    let lab = Lab::new();
+    lab.write("z.txt", "1\n");
+    lab.commit();
+    lab.write("z.txt", "2\n");
+    lab.write("src/limit.sh", BASE);
+    lab.commit();
+    let config = with_tests(&lab, "\"*.sh\"");
+    let text = fs::read_to_string(&config).unwrap();
+    let second = "[[target]]\nname = \"text\"\ninclude = [\"*.txt\"]\ntest = [[\"true\"]]\n\
+         evidence = { format = \"exit-code\", killed = [1] }\n";
+    fs::write(&config, text + second).unwrap();
+    let (code, message) = advise(&lab, &config);
+    assert_eq!(code, 2, "{message:#}");
+    assert!(message.as_str().unwrap().contains("target \"text\""));
+}
+
+#[test]
+fn replacements_are_asked_for_every_part_and_all_calls_count() {
+    let lab = Lab::new();
+    let config = two_requests(&lab);
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace("max_generator_calls = 3", "max_generator_calls = 4"),
+    )
+    .unwrap();
+    let root = lab.dir.path().display();
+    let script = format!(
+        "#!/bin/sh\ngrep -o 'FILE src/[a-z]*' >> {root}/asked\necho '{}'\n",
+        answer(&[mutant("nowhere", "x")])
+    );
+    fs::write(lab.path("generator"), script).unwrap();
+    let (code, report) = lab.check_with(&config);
+    assert_eq!((code, &report["plan"]["calls"]), (4, &json!(4)));
+    let asked = fs::read_to_string(lab.path("asked")).unwrap();
+    assert_eq!(asked.matches("src/z").count(), 2, "{asked}");
+    assert_eq!(asked.matches("src/limit").count(), 2, "{asked}");
+}
+
+#[test]
+fn a_dismissed_survivor_is_replaced_when_kills_are_missing() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 03"),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!((code, lab.calls()), (1, 1), "{report:#}");
+    lab.generator(&answer(&[mutant("-lt 3", "-lt 2")]));
+    let (code, report) = lab.dismiss(&report["mutants"][1]["id"]);
+    assert_eq!((code, lab.calls()), (0, 2), "{report:#}");
+}
+
+#[test]
+fn a_failed_call_to_the_generator_stops_the_others() {
+    let lab = Lab::new();
+    let config = two_requests(&lab);
+    let script = "#!/bin/sh\ngrep -q 'FILE src/z.sh' && { sleep 1; exit 1; }\nsleep 30\n";
+    fs::write(lab.path("generator"), script).unwrap();
+    let started = Instant::now();
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("generator"))
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_gap_is_printed_with_all_its_lines() {
+    let lab = Lab::new();
+    use_test(&lab, "exit 0\n");
+    lab.generator(&answer(&[mutant("-lt 3 ]\n}", "-lt 4 ]\n}")]));
+    let mut command = lab.command("advise");
+    let config = with_tests(&lab, "\"*.sh\"");
+    let out = command.arg("--config").arg(config).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("  - -lt 3 ]\n  - }\n  + -lt 4 ]\n  + }\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_damaged_clone_is_built_again() {
+    let lab = Lab::new();
+    assert_eq!(lab.check().0, 0);
+    let mut homes = fs::read_dir(lab.path("cache")).unwrap();
+    let clone = homes.next().unwrap().unwrap().path().join("clone");
+    fs::write(clone.join(".git/HEAD"), "").unwrap();
+    let (code, report) = lab.check();
+    assert_eq!(code, 0, "{report:#}");
+}
+
+#[test]
+fn a_setup_runs_again_after_it_failed_or_changed() {
+    let lab = Lab::new();
+    let log = lab.path("setups");
+    let run = |mode: &str, word: &str| {
+        lab.write("mode.md", mode);
+        git(&lab.repo(), &["add", "-A"]);
+        git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+        let setup = format!(
+            "name = \"shell\"\nsetup = [{{ run = [\"sh\", \"-c\", \"echo {word} >> {}; ! grep bad mode.md\"], \
+             inputs = [\"mode.md\"] }}]",
+            log.display()
+        );
+        let mut command = lab.command("baseline");
+        command
+            .arg("--config")
+            .arg(lab.config_with("name = \"shell\"", &setup));
+        lab.finish(command).0
+    };
+    let codes = [run("good", "a"), run("bad", "a"), run("good", "a")];
+    assert_eq!(codes, [0, 4, 0]);
+    assert_eq!(run("good", "b"), 0);
+    assert_eq!(fs::read_to_string(&log).unwrap(), "a\na\na\nb\n");
+}
+
+#[test]
+fn a_failed_test_is_named_without_the_place_of_the_clone() {
+    let lab = Lab::new();
+    // The test prints the real path, and on macOS the folder for temporary files is always behind a link.
+    fs::create_dir(lab.path("real")).unwrap();
+    std::os::unix::fs::symlink(lab.path("real"), lab.path("cache")).unwrap();
+    use_test(
+        &lab,
+        ". ./src/limit.sh\ns=passed; allow 3 && s=failed\n\
+         echo '{\"testResults\":[{\"name\":\"'$PWD'/a.test\",\"status\":\"'$s'\",\"assertionResults\":\
+         [{\"fullName\":\"t\",\"status\":\"'$s'\"}]}]}' > $1\n[ $s = passed ]\n",
+    );
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 4"),
+    ]));
+    let config = lab.config_with("\"test.sh\"]]", "\"test.sh\", \"{report}\"]]");
+    let text = fs::read_to_string(&config).unwrap();
+    let exit = "format = \"exit-code\", killed = [1], no_tests = [4]";
+    assert!(text.contains(exit));
+    fs::write(&config, text.replace(exit, "format = \"jest-json\"")).unwrap();
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["mutants"][0]["failed_tests"], json!(["a.test::t"]));
+}
+
+#[test]
+fn clean_tests_that_are_stopped_did_not_pass() {
+    let lab = Lab::new();
+    use_test(&lab, "trap 'exit 0' TERM\nsleep 30 &\nwait\n");
+    let config = lab.config_with("[limits]", "[limits]\nbaseline_secs = 1");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn proving_the_clones_together_takes_nothing_from_the_mutants() {
+    let lab = Lab::new();
+    // Clean code is slow and mutants are fast.
+    use_test(
+        &lab,
+        "grep -q -e '-lt 3' src/limit.sh || exit 1\nsleep 3\nexit 0\n",
+    );
+    let config = lab.config_with("[limits]", "[limits]\ntotal_secs = 2");
+    let mut command = lab.command("check");
+    command.args(["--jobs", "2", "--config"]).arg(&config);
+    let (code, report) = lab.finish(command);
+    assert_eq!(code, 0, "{report:#}");
+}
+
+#[test]
+fn a_changed_file_is_never_shown_as_a_test() {
+    let lab = Lab::new();
+    let (code, report) = advise(&lab, &with_tests(&lab, "\"**/*.sh\""));
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["tests"]["shown"], json!(["test.sh"]));
+}
+
+#[test]
+fn a_slow_generator_ends_with_the_total_time() {
+    let lab = Lab::new();
+    fs::write(lab.path("generator"), "#!/bin/sh\nsleep 60\n").unwrap();
+    let config = lab.config_with("[limits]", "[limits]\ntotal_secs = 1");
+    let started = Instant::now();
+    let (code, report) = lab.check_with(&config);
+    assert_ne!(code, 0, "{report:#}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn a_check_that_breaks_after_the_run_or_crashes_blocks() {
+    let lab = Lab::new();
+    let log = lab.path("checks");
+    for check in [
+        // The clean code and both mutants pass, the last clean check does not.
+        format!("echo x >> {0}; [ $(wc -l < {0}) -lt 4 ]", log.display()),
+        // Killed from outside, whatever it printed before.
+        "grep -q -e '-lt 3' src/limit.sh || { echo syntax error; kill -9 $$; }".to_owned(),
+    ] {
+        let config = lab.config_with(
+            "[\"sh\", \"-n\", \"{file}\"]",
+            &format!("[\"sh\", \"-c\", \"{check}\"]"),
+        );
+        let (code, report) = lab.check_with(&config);
+        assert_eq!(
+            (code, &report["failure"]["stage"]),
+            (4, &json!("check")),
+            "{report:#}"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_plan_is_refused_and_kept() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[mutant("-lt 3", "-lt 03")]));
+    assert_eq!(lab.check().0, 1);
+    let plan = fs::read_to_string(lab.path("plan.json")).unwrap();
+    // Mutants that the tests catch, so a forgotten survivor would end in PASS.
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 2"),
+    ]));
+    for text in [
+        format!("<<<<<<< HEAD\n{plan}"),
+        "my notes\n".to_owned(),
+        plan.replace("\"schema\": 1", "\"schema\": 2"),
+    ] {
+        fs::write(lab.path("plan.json"), &text).unwrap();
+        let (code, message) = lab.check();
+        assert_eq!((code, lab.calls()), (2, 1), "{message:#}");
+        assert!(message.as_str().unwrap().contains("not a plan"));
+        assert_eq!(fs::read_to_string(lab.path("plan.json")).unwrap(), text);
+    }
+    fs::write(lab.path("plan.json"), "").unwrap();
+    assert_eq!(lab.check().0, 0);
+    fs::remove_file(lab.path("plan.json")).unwrap();
+    fs::create_dir(lab.path("plan.json")).unwrap();
+    let (code, message) = lab.check();
+    assert!(message.as_str().unwrap().contains("not a plan"), "{code}");
+}
+
+#[test]
+fn a_blank_line_can_be_part_of_a_string() {
+    let lab = Lab::new();
+    let text = "allow() {\n  echo 'a\nb'\n}\n";
+    lab.write("src/limit.sh", text);
+    lab.commit();
+    for changed in [text.replace("a\n", "a\n\n"), text.replace("a\n", "a \n")] {
+        lab.write("src/limit.sh", &changed);
+        lab.commit();
+        lab.generator(&answer(&[mutant("echo 'a", "echo 'x")]));
+        lab.write("test.sh", "exit 0\n");
+        git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+        let (code, report) = lab.check();
+        assert_eq!(
+            (code, &report["mutants"][0]["status"]),
+            (1, &json!("survived")),
+            "{report:#}"
+        );
+        lab.write("src/limit.sh", text);
+        lab.commit();
+        fs::remove_file(lab.path("plan.json")).unwrap();
+    }
+}
+
+#[test]
+fn the_end_of_a_file_can_matter() {
+    let lab = Lab::new();
+    for (calls, changed) in [HEAD.trim_end().to_owned(), format!("{HEAD}\r")]
+        .iter()
+        .enumerate()
+    {
+        lab.write("src/limit.sh", changed);
+        lab.commit();
+        let (code, report) = lab.check();
+        assert_ne!((code, lab.calls()), (0, calls), "{report:#}");
+        lab.write("src/limit.sh", HEAD);
+        lab.commit();
+    }
+}
+
+#[test]
+fn a_blank_line_in_rust_counts_only_inside_a_string() {
+    let lab = Lab::new();
+    fs::create_dir(lab.repo().join("rust")).unwrap();
+    let text = "const A: &str = \"a\nb\";\nfn a() {}\n";
+    lab.write("rust/a.rs", text);
+    lab.config(
+        "[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+         test = [[\"true\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+    lab.commit();
+    lab.write("rust/a.rs", &text.replace("\nfn", "\n\nfn"));
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!((code, lab.calls()), (0, 0), "{report:#}");
+    lab.write("rust/a.rs", &text.replace("a\nb", "a\n\nb"));
+    git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+    assert_ne!(lab.check().0, 0);
+}
+
+#[test]
+fn a_change_that_only_removes_code_is_blocked_until_a_reviewer_agrees() {
+    let lab = Lab::new();
+    lab.write("src/z.sh", "echo 1\n");
+    lab.commit();
+    for emptied in [false, true] {
+        if emptied {
+            lab.write("src/z.sh", "echo 1\n");
+            lab.commit();
+            lab.write("src/z.sh", "\n");
+        } else {
+            fs::remove_file(lab.repo().join("src/z.sh")).unwrap();
+        }
+        lab.commit();
+        let (code, report) = lab.check();
+        assert_eq!(
+            (code, &report["failure"]["stage"], lab.calls()),
+            (4, &json!("nothing_to_mutate"), 0),
+            "{report:#}"
+        );
+        assert!(report["reason"].as_str().unwrap().contains("src/z.sh"));
+        let (code, report) = lab.dismiss(&report["diff_id"]);
+        assert_eq!(
+            (code, &report["verdict"]),
+            (0, &json!("NOT_APPLICABLE")),
+            "{report:#}"
+        );
+        if emptied {
+            // The dismissal was for the other content.
+            lab.change(&[("src/z.sh", "\n\n")]);
+            assert_eq!(lab.dismiss(&report["diff_id"]).0, 4);
+        }
+    }
+}
+
+#[test]
+fn a_failed_generator_leaves_the_saved_mutants_in_the_plan() {
+    let lab = Lab::new();
+    lab.change(&[("src/z.sh", "echo 1\n")]);
+    assert_eq!(lab.check().0, 0);
+    let plan = fs::read(lab.path("plan.json")).unwrap();
+    lab.change(&[("src/limit.sh", &HEAD.replace("limit is 3", "the limit"))]);
+    lab.generator("not json");
+    assert_eq!(lab.check().0, 4);
+    assert_eq!(fs::read(lab.path("plan.json")).unwrap(), plan);
+}
+
+const SURVIVOR: [&str; 2] = ["-lt 3", "-lt 03"];
+
+fn caught() -> [Value; 2] {
+    [mutant("-lt 3", "-le 3"), mutant("-lt 3", "-lt 2")]
+}
+
+/// A finished run whose plan holds one survivor. Later answers hold only mutants that the tests catch.
+fn with_a_survivor() -> Lab {
+    let lab = Lab::new();
+    lab.generator(&answer(&[mutant(SURVIVOR[0], SURVIVOR[1])]));
+    assert_eq!(lab.check().0, 1);
+    lab.generator(&answer(&caught()));
+    lab
+}
+
+#[test]
+fn a_survivor_follows_a_renamed_file() {
+    let lab = with_a_survivor();
+    git(&lab.repo(), &["mv", "src/limit.sh", "src/new.sh"]);
+    lab.change(&[("test.sh", &TEST.replace("limit.sh", "new.sh"))]);
+    let moved = caught().map(|mut m| {
+        m["file"] = json!("src/new.sh");
+        m
+    });
+    lab.generator(&answer(&moved));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_survivor_waits_while_its_file_is_not_part_of_the_change() {
+    let lab = Lab::new();
+    // One open mutant beside a closed one.
+    lab.generator(&answer(&[
+        mutant(SURVIVOR[0], SURVIVOR[1]),
+        mutant("-lt 3", "-gt 3"),
+    ]));
+    assert_eq!(lab.check().0, 1);
+    let head = git(&lab.repo(), &["rev-parse", "HEAD"]);
+    lab.write("src/other.sh", "other() { return 0; }\n");
+    lab.commit();
+    lab.generator(&answer(&[]));
+    assert_eq!(lab.check().0, 4);
+    lab.generator("{\"schema\": 1, \"mutants\": [{\"file\": \"src/other.sh\", \"search\": \"0\", \"replace\": \"1\"}]}");
+    lab.check();
+    git(&lab.repo(), &["reset", "-q", "--hard", &head]);
+    lab.generator(&answer(&caught()));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_survivor_that_no_longer_fits_is_reported_and_asked_for_again() {
+    let lab = with_a_survivor();
+    lab.change(&[("src/limit.sh", &HEAD.replace("-lt 3", "-lt  3"))]);
+    // A failed call must not lose it.
+    lab.generator("not json");
+    assert_eq!(lab.check().0, 4);
+    lab.generator(&answer(&[
+        mutant("-lt  3", "-le  3"),
+        mutant("-lt  3", "-lt  2"),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(
+        report["plan"]["outdated_survivors"][0]["replace"],
+        SURVIVOR[1]
+    );
+    let request = fs::read_to_string(lab.path("request")).unwrap();
+    assert!(request.contains("in an earlier version") && request.contains(SURVIVOR[1]));
+    assert!(report["reason"].as_str().unwrap().contains("no longer fit"));
+}
+
+#[test]
+fn a_new_test_that_repeats_the_code_does_not_hide_a_survivor() {
+    let lab = Lab::new();
+    fs::create_dir(lab.repo().join("rust")).unwrap();
+    lab.config(
+        "[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+         test = [[\"true\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+    lab.commit();
+    let code = "fn a() -> u8 { 2 }\n";
+    lab.write("rust/a.rs", code);
+    lab.commit();
+    let mut survivor = mutant("{ 2 }", "{ 3 }");
+    survivor["file"] = json!("rust/a.rs");
+    lab.generator(&answer(&[survivor]));
+    assert_eq!(lab.check().0, 1);
+    let test = "#[cfg(test)]\nmod t { fn z() -> u8 { 2 } }\n";
+    lab.change(&[("rust/a.rs", &format!("{code}{test}"))]);
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn rust_code_that_leaves_a_test_module_is_a_change() {
+    let lab = Lab::new();
+    fs::create_dir(lab.repo().join("rust")).unwrap();
+    lab.config(
+        "[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+         test = [[\"true\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+    lab.write(
+        "rust/a.rs",
+        "fn a() {}\n#[cfg(test)]\nfn b() -> u8 {\n    1\n}\n",
+    );
+    lab.commit();
+    lab.write("rust/a.rs", "fn a() {}\nfn b() -> u8 {\n    1\n}\n");
+    lab.commit();
+    let mut survivor = mutant("    1", "    2");
+    survivor["file"] = json!("rust/a.rs");
+    lab.generator(&answer(&[survivor]));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["mutants"][0]["status"]),
+        (1, &json!("survived")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_new_file_mode_alone_is_blocked_until_a_reviewer_agrees() {
+    let lab = Lab::new();
+    lab.write("src/z.sh", "echo 1\n");
+    lab.commit();
+    fs::set_permissions(
+        lab.repo().join("src/z.sh"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("nothing_to_mutate")),
+        "{report:#}"
+    );
+    assert_eq!(lab.dismiss(&report["diff_id"]).0, 0);
+}
+
+#[test]
+fn a_new_file_mode_of_a_rust_file_is_blocked_too() {
+    let lab = Lab::new();
+    fs::create_dir(lab.repo().join("rust")).unwrap();
+    lab.config(
+        "[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+         test = [[\"true\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+    lab.write("rust/a.rs", "fn a() {}\n");
+    lab.commit();
+    lab.write("rust/a.rs", "// Note.\nfn a() {}\n");
+    let path = lab.repo().join("rust/a.rs");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("nothing_to_mutate")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_new_file_mode_beside_a_new_comment_is_blocked() {
+    let lab = Lab::new();
+    let text = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let normalize = "test = [[\"sh\", \"test.sh\"]]\nnormalize = [\"sed\", \"/^#/d\"]";
+    lab.write(
+        "saboteur.toml",
+        &text.replace("test = [[\"sh\", \"test.sh\"]]", normalize),
+    );
+    lab.write("src/z.sh", "echo 1\n");
+    lab.commit();
+    lab.write("src/z.sh", "# one\necho 1\n");
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("NOT_APPLICABLE")),
+        "{report:#}"
+    );
+    fs::set_permissions(
+        lab.repo().join("src/z.sh"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    lab.change(&[]);
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("nothing_to_mutate")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn git_settings_of_the_caller_cannot_hide_a_change() {
+    let lab = Lab::new();
+    let sub = lab.path("sub");
+    fs::create_dir(&sub).unwrap();
+    git(&sub, &["init", "-q"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "c"]);
+    let commit = git(&sub, &["rev-parse", "HEAD"]);
+    let link = format!("160000,{commit},vendor");
+    git(
+        &lab.repo(),
+        &["update-index", "--add", "--cacheinfo", &link],
+    );
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+    git(&lab.repo(), &["config", "diff.ignoreSubmodules", "all"]);
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("uncovered")),
+        "{report:#}"
+    );
+    assert!(report["reason"].as_str().unwrap().contains("vendor"));
+
+    let lab = Lab::new();
+    lab.write("other.rb", "x\n");
+    lab.change(&[]);
+    git(&lab.repo(), &["config", "diff.relative", "true"]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+    command.args(["check", "--base", "main~1", "--head", "main", "--repo"]);
+    command.arg(lab.repo().join("src"));
+    command.arg("--out").arg(lab.path("report.json"));
+    command.arg("--plan").arg(lab.path("plan.json"));
+    command.arg("--cache-dir").arg(lab.path("cache"));
+    let (code, report) = lab.finish(command);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("uncovered")),
+        "{report:#}"
+    );
+
+    // A replacement on this machine shows the old commit as if it had the new code.
+    let lab = Lab::new();
+    git(&lab.repo(), &["replace", "main", "main~1"]);
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("PASS")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn the_report_never_replaces_a_file_that_the_run_reads() {
+    let lab = with_a_survivor();
+    let config = fs::read(lab.repo().join("saboteur.toml")).unwrap();
+    fs::write(lab.path("config.toml"), config).unwrap();
+    fs::write(lab.path("d.json"), "{\"schema\": 1, \"dismissals\": {}}").unwrap();
+    for name in ["plan.json", "d.json", "config.toml"] {
+        let before = fs::read(lab.path(name)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+        command.args(["check", "--base", "main~1", "--head", "main", "--repo"]);
+        command.arg(lab.repo());
+        command
+            .arg("--out")
+            .arg(lab.repo().join("..").join(name))
+            .arg("--plan")
+            .arg(lab.path("plan.json"))
+            .arg("--dismissals")
+            .arg(lab.path("d.json"))
+            .arg("--config")
+            .arg(lab.path("config.toml"));
+        let (code, _, text) = output(command);
+        assert_eq!(code, 2);
+        assert!(text.contains("names a file that saboteur reads"), "{text}");
+        assert_eq!(fs::read(lab.path(name)).unwrap(), before);
+    }
+}
+
+#[test]
+fn files_left_by_one_test_run_cannot_kill_the_next_mutant() {
+    let lab = Lab::new();
+    // The first run after a change writes the snapshot, and every other version of the code fails on it.
+    let snapshot = "[ -f snapshot ] || cp src/limit.sh snapshot\ncmp -s snapshot src/limit.sh || exit 1\n\
+                    echo dirty >> tracked.md\n[ \"$(cat tracked.md)\" = dirty ] || exit 1\n";
+    lab.change(&[
+        ("test.sh", &format!("{snapshot}exit 0\n")),
+        ("tracked.md", ""),
+    ]);
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(2)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn every_version_of_a_file_has_its_own_second() {
+    let lab = Lab::new();
+    let log = lab.path("times");
+    // A cache that knows a file by its size and the second of its last change, as Python does.
+    let test = TEST.replace(
+        "exit 0\n",
+        &format!("date -r src/limit.sh +%s >> {}\nexit 0\n", log.display()),
+    );
+    let first = format!("date -r src/limit.sh +%s >> {}\n{test}", log.display());
+    lab.change(&[("test.sh", &first)]);
+    let same_size = [
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 2"),
+        mutant("-lt 3", "-lt 1"),
+    ];
+    lab.generator(&answer(&same_size));
+    assert_eq!(lab.check().0, 0);
+    let times = fs::read_to_string(log).unwrap();
+    let mut times: Vec<&str> = times.lines().collect();
+    times.dedup();
+    let all = times.len();
+    times.sort_unstable();
+    times.dedup();
+    // The clean code, three mutants, and the clean code again.
+    assert_eq!((times.len(), all), (5, 5));
+}
+
+#[test]
+fn a_survivor_of_a_renamed_file_is_not_lost_on_the_way() {
+    // Another new file holds the same text and comes first.
+    let lab = with_a_survivor();
+    git(&lab.repo(), &["mv", "src/limit.sh", "src/new.sh"]);
+    lab.write("src/a.sh", HEAD);
+    let test = TEST.replace("limit.sh", "new.sh");
+    let first =
+        "[ \"$(cat src/a.sh | cksum)\" = \"$(git show HEAD:src/a.sh | cksum)\" ] || exit 1\n";
+    lab.change(&[("test.sh", &format!("{first}{test}"))]);
+    // A later and too narrow interval, which does not show that the file was new.
+    lab.write("src/new.sh", &HEAD.replace("limit is 3", "the limit"));
+    lab.commit();
+    let moved = caught().map(|mut m| {
+        m["file"] = json!("src/new.sh");
+        m
+    });
+    lab.generator(&answer(&moved));
+    lab.check();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+    command.args(["check", "--base", "main~2", "--head", "main", "--repo"]);
+    command.arg(lab.repo());
+    command.arg("--out").arg(lab.path("report.json"));
+    command.arg("--plan").arg(lab.path("plan.json"));
+    command.arg("--cache-dir").arg(lab.path("cache"));
+    let (code, report) = lab.finish(command);
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_survivor_of_a_renamed_and_edited_file_is_asked_for_again() {
+    let lab = with_a_survivor();
+    git(&lab.repo(), &["mv", "src/limit.sh", "src/new.sh"]);
+    lab.change(&[
+        ("src/new.sh", &HEAD.replace("-lt 3", "-lt  3")),
+        ("test.sh", &TEST.replace("limit.sh", "new.sh")),
+    ]);
+    let (_, report) = lab.check();
+    assert_eq!(
+        report["plan"]["outdated_survivors"][0]["replace"],
+        SURVIVOR[1]
+    );
+    let request = fs::read_to_string(lab.path("request")).unwrap();
+    assert!(request.contains("in an earlier version") && request.contains(SURVIVOR[1]));
+}
+
+#[test]
+fn a_saved_mutant_that_no_longer_fits_is_replaced() {
+    let lab = Lab::new();
+    let two = "-lt 3 ]\n}";
+    lab.generator(&answer(&[
+        mutant(two, "-le 3 ]\n}"),
+        mutant("-lt 3", "-lt 1"),
+        mutant("-lt 3", "-lt 2"),
+    ]));
+    assert_eq!(lab.check().0, 0);
+    // The key of the plan leaves out empty lines, but this one splits the text of a mutant.
+    lab.change(&[("src/limit.sh", &HEAD.replace("]\n}", "]\n\n}"))]);
+    lab.generator(&answer(&[mutant("-lt 3", "-lt 03")]));
+    let (code, report) = lab.check();
+    assert_eq!((code, lab.calls()), (1, 2), "{report:#}");
+}
+
+#[test]
+fn a_file_without_mutants_is_named_beside_a_tested_one() {
+    let lab = Lab::new();
+    lab.write("src/z.sh", "echo 1\n");
+    lab.write("src/limit.sh", BASE);
+    lab.commit();
+    fs::remove_file(lab.repo().join("src/z.sh")).unwrap();
+    lab.write("src/limit.sh", HEAD);
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!(code, 0, "{report:#}");
+    assert!(
+        report["reason"]
+            .as_str()
+            .unwrap()
+            .contains("tested in: src/z.sh")
+    );
+}
+
+#[test]
+fn every_command_meets_the_same_files_on_clean_and_on_mutated_code() {
+    let lab = Lab::new();
+    // Both commands create the same file, and a check leaves one too.
+    let config = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let config = config
+        .replace(
+            "[[\"sh\", \"test.sh\"]]",
+            "[[\"sh\", \"test.sh\"], [\"sh\", \"test.sh\"]]",
+        )
+        .replace("[\"sh\", \"-n\", \"{file}\"]", "[\"touch\", \"checked\"]");
+    fs::write(lab.path("config.toml"), config).unwrap();
+    let test = "[ -e checked ] && exit 1\nmkdir database || exit 1\nexit 0\n";
+    lab.change(&[("test.sh", test)]);
+    let (code, report) = lab.check_with(&lab.path("config.toml"));
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(2)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn tests_may_do_what_they_like_with_the_clone() {
+    let lab = Lab::new();
+    let config = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let setup =
+        "name = \"shell\"\nsetup = [{ run = [\"sh\", \"setup.sh\"], inputs = [\"test.sh\"] }]";
+    fs::write(
+        lab.path("config.toml"),
+        config.replace("name = \"shell\"", setup),
+    )
+    .unwrap();
+    // The files of the setup are not ignored, and the second run does not repeat it.
+    let test = format!(
+        "[ -d logs ] && [ -d 'a [b' ] && [ -d vendor/.git ] || exit 7\n\
+         git add -A . ':!vendor' && touch .git/index.lock\n{}rm src/limit.sh\nexit 0\n",
+        TEST.replace("exit 1", "{ rm src/limit.sh; exit 1; }")
+            .replace("exit 0\n", "")
+    );
+    lab.change(&[
+        ("setup.sh", "mkdir logs 'a [b'\ngit init -q vendor\n"),
+        ("test.sh", &test),
+    ]);
+    let config = fs::read_to_string(lab.path("config.toml")).unwrap();
+    let config = config.replace(
+        "\"test.sh\", \"saboteur.toml\"",
+        "\"*.sh\", \"saboteur.toml\"",
+    );
+    fs::write(lab.path("config.toml"), config).unwrap();
+    for _ in 0..2 {
+        let (code, report) = lab.check_with(&lab.path("config.toml"));
+        assert_eq!(
+            (code, &report["counts"]["killed"]),
+            (0, &json!(2)),
+            "{report:#}"
+        );
+    }
+}
+
+#[test]
+fn a_file_changed_by_the_setup_is_restored_to_that_state() {
+    let lab = Lab::new();
+    let config = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let setup = "name = \"shell\"\nsetup = [{ run = [\"sh\", \"-c\", \"echo new > tracked.md\"] }]";
+    fs::write(
+        lab.path("config.toml"),
+        config.replace("name = \"shell\"", setup),
+    )
+    .unwrap();
+    let first = "[ \"$(cat tracked.md)\" = new ] || exit 7\necho more >> tracked.md\n";
+    lab.change(&[
+        ("tracked.md", "old\n"),
+        ("test.sh", &format!("{first}{TEST}")),
+    ]);
+    for _ in 0..2 {
+        let (code, report) = lab.check_with(&lab.path("config.toml"));
+        assert_eq!(
+            (code, &report["counts"]["killed"]),
+            (0, &json!(2)),
+            "{report:#}"
+        );
+    }
+}
+
+#[test]
+fn only_a_request_with_a_new_file_asks_for_the_survivors_of_a_renamed_one() {
+    let lab = Lab::new();
+    lab.write("src/limit.sh", BASE);
+    lab.write("src/o.sh", "echo 1\n");
+    lab.commit();
+    lab.write("src/limit.sh", HEAD);
+    lab.write("src/o.sh", "echo 2\n");
+    lab.commit();
+    let config = lab.config_with("[limits]", "[limits]\nprompt_bytes = 170");
+    lab.generator(&answer(&[mutant(SURVIVOR[0], SURVIVOR[1])]));
+    assert_eq!(lab.check_with(&config).0, 1);
+    git(&lab.repo(), &["mv", "src/limit.sh", "src/new.sh"]);
+    lab.change(&[
+        ("src/new.sh", &HEAD.replace("-lt 3", "-lt  3")),
+        ("test.sh", &TEST.replace("limit.sh", "new.sh")),
+    ]);
+    let requests = lab.path("requests");
+    fs::create_dir(&requests).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncat > $(mktemp {}/XXXXXX)\ncat {}\n",
+        requests.display(),
+        lab.path("answer").display()
+    );
+    fs::write(lab.path("generator"), script).unwrap();
+    lab.check_with(&config);
+    let requests: Vec<String> = fs::read_dir(requests)
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    let asks = |file: &str| {
+        let mut own = requests
+            .iter()
+            .filter(|r| r.contains(&format!("FILE {file}")));
+        own.any(|r| r.contains("in an earlier version"))
+    };
+    assert!(asks("src/new.sh") && !asks("src/o.sh"), "{requests:#?}");
+}
+
+#[test]
+fn a_link_is_never_shown_as_a_test() {
+    let lab = Lab::new();
+    std::os::unix::fs::symlink("limit-link-target", lab.repo().join("link_test.sh")).unwrap();
+    let ignore = "ignore = [\"test.sh\"";
+    let config = with_tests(&lab, "\"*.sh\"");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text.replace(ignore, "ignore = [\"*.sh\"")).unwrap();
+    lab.change(&[]);
+    advise(&lab, &config);
+    let request = fs::read_to_string(lab.path("request")).unwrap();
+    assert!(request.contains("allow 3") && !request.contains("limit-link-target"));
+}
+
+#[test]
+fn every_test_command_gets_its_turn_and_its_time() {
+    let lab = Lab::new();
+    let config = lab.config_with(
+        "[[\"sh\", \"test.sh\"]]",
+        "[[\"sleep\", \"0.3\"], [\"sh\", \"test.sh\"]]",
+    );
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["counts"]["killed"]),
+        (0, &json!(2)),
+        "{report:#}"
+    );
+    assert!(report["mutants"][0]["test_ms"].as_u64().unwrap() >= 300);
+}
+
+fn output(mut command: Command) -> (i32, String, String) {
+    let out = command.output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (
+        out.status.code().unwrap(),
+        text(out.stdout),
+        text(out.stderr),
+    )
+}
+
+/// A test that also fails in the runs named in `flaky`, counted from the first clean run.
+fn flaky_test(
+    lab: &Lab,
+    test: &str,
+    flaky: &str,
+) {
+    let runs = lab.path("runs");
+    let count = format!(
+        "echo x >> {0}\ncase $(($(wc -l < {0}))) in {flaky}) exit 1;; esac\n",
+        runs.display()
+    );
+    lab.change(&[("test.sh", &(count + test))]);
+}
+
+const WEAK: &str = ". ./src/limit.sh\nallow 1 || exit 1\nallow 9 && exit 1\nexit 0\n";
+
+#[test]
+fn a_test_that_fails_only_once_kills_nothing() {
+    let lab = Lab::new();
+    flaky_test(&lab, WEAK, "2");
+    lab.generator(&answer(&[mutant("-lt 3", "-le 3")]));
+    let (code, text, _) = output(lab.command("check"));
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("survived, the tests failed once and passed once"),
+        "{text}"
+    );
+    let report: Value =
+        serde_json::from_slice(&fs::read(lab.path("report.json")).unwrap()).unwrap();
+    assert_eq!(report["mutants"][0]["flaky"], true);
+}
+
+#[test]
+fn every_kill_of_a_passing_run_is_seen_twice() {
+    let lab = Lab::new();
+    flaky_test(&lab, TEST, "none");
+    let (code, report) = lab.check();
+    assert_eq!((code, &report["kills_confirmed"]), (0, &json!(true)));
+    assert_eq!(report["mutants"][0].get("flaky"), None);
+    // One clean run before and one after, and two for each of the two mutants.
+    let runs = fs::read_to_string(lab.path("runs")).unwrap();
+    assert_eq!(runs.lines().count(), 6);
+}
+
+#[test]
+fn a_survivor_ends_the_need_for_second_runs_and_a_last_clean_run() {
+    let lab = Lab::new();
+    flaky_test(&lab, WEAK, "none");
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-gt 3"),
+        mutant("-lt 3", "-lt 0"),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (
+            code,
+            &report["counts"]["killed"],
+            &report["kills_confirmed"]
+        ),
+        (1, &json!(2), &json!(false)),
+        "{report:#}"
+    );
+    let runs = || {
+        fs::read_to_string(lab.path("runs"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(runs(), 4);
+
+    // The same mutant does not count once a reviewer dismissed it, so the kill has to be certain again.
+    let (code, report) = lab.dismiss(&report["mutants"][0]["id"]);
+    assert_eq!((code, &report["kills_confirmed"]), (0, &json!(true)));
+    assert_eq!(runs(), 4 + 7);
+}
+
+#[test]
+fn a_kill_beside_a_survivor_does_not_settle_an_earlier_survivor() {
+    let lab = Lab::new();
+    lab.change(&[("test.sh", WEAK)]);
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 03"),
+        mutant("-lt 3", "-gt 3"),
+    ]));
+    assert_eq!(lab.check().1["counts"]["survived"], 2);
+    let open = || {
+        let plan: Value =
+            serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+        let mutants = plan["files"]["src/limit.sh"]["mutants"]
+            .as_array()
+            .unwrap()
+            .clone();
+        mutants.iter().filter(|m| m["open"] == json!(true)).count()
+    };
+    lab.change(&[("test.sh", TEST)]);
+    let (code, report) = lab.check();
+    assert_eq!((code, &report["counts"]["killed"]), (1, &json!(2)));
+    assert_eq!(open(), 2);
+
+    // Without the other survivor the kill is confirmed, and it settles this one.
+    assert_eq!(lab.dismiss(&report["mutants"][1]["id"]).0, 0);
+    assert_eq!(open(), 1);
+}
+
+#[test]
+fn a_mutant_that_hangs_only_in_the_second_run_is_a_timeout() {
+    let lab = Lab::new();
+    let runs = lab.path("runs");
+    let test = format!(
+        "echo x >> {0}\ncase $(($(wc -l < {0}))) in 2) exit 1;; 3) sleep 30;; esac\n{TEST}",
+        runs.display()
+    );
+    lab.change(&[("test.sh", &test)]);
+    lab.generator(&answer(&[mutant("-lt 3", "-le 3")]));
+    let (code, report) = lab.check();
+    assert_eq!((code, &report["verdict"]), (3, &json!("TIMEOUT")));
+}
+
+#[test]
+fn equal_commits_are_a_wrong_argument() {
+    let lab = Lab::new();
+    for name in ["baseline", "check", "advise"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+        command
+            .args([name, "--base", "main", "--head", "main", "--repo"])
+            .arg(lab.repo());
+        command.arg("--out").arg(lab.path("report.json"));
+        if name != "baseline" {
+            command.arg("--plan").arg(lab.path("plan.json"));
+        }
+        let (code, _, error) = output(command);
+        assert_eq!(code, 2, "{name}");
+        assert!(error.contains("same commit") && error.contains("HEAD~1"));
+    }
+}
+
+#[test]
+fn the_report_replaces_only_a_report() {
+    let lab = Lab::new();
+    let out = lab.path("report.json");
+    for text in ["", "my notes", "{\"tool\": \"other 1\"}", "{}"] {
+        fs::write(&out, text).unwrap();
+        assert_eq!(output(lab.command("check")).0, 2, "{text}");
+        assert_eq!(fs::read_to_string(&out).unwrap(), text);
+    }
+    assert_eq!(lab.calls(), 0);
+    fs::remove_file(&out).unwrap();
+    assert_eq!(lab.check().0, 0);
+    assert_eq!(lab.check().0, 0);
+
+    fs::remove_file(&out).unwrap();
+    std::os::unix::fs::symlink(lab.path("plan.json"), &out).unwrap();
+    assert_eq!(output(lab.command("check")).0, 2);
+    assert!(lab.path("plan.json").exists());
+}
+
+#[test]
+fn a_survivor_is_explained_in_the_terminal() {
+    let lab = Lab::new();
+    lab.change(&[("test.sh", "exit 0\n")]);
+    lab.generator(&answer(&[
+        json!({"file": "src/limit.sh", "search": "-lt 3", "replace": "-le 3", "rationale": "3 is \u{1b}[31mallowed"}),
+    ]));
+    let (code, text, error) = output(lab.command("check"));
+    assert_eq!((code, error.as_str()), (1, ""));
+    let report = lab.path("report.json");
+    assert_eq!(
+        text,
+        format!(
+            "SURVIVORS: 1 mutant(s) survived, 0 had no test\n\nsrc/limit.sh:3: survived\n  3 is allowed\n  - -lt 3\n  + -le 3\n\n\
+             Next: write a test that fails on each of these bugs, commit it, and run the same command again with the same \
+             --plan and with --base {}\nReport: {}\n",
+            git(&lab.repo(), &["rev-parse", "main~1"]),
+            report.display()
+        )
+    );
+}
+
+#[test]
+fn a_blocked_run_shows_the_command_and_its_last_lines() {
+    let lab = Lab::new();
+    lab.change(&[("test.sh", "seq 1 40; echo no database >&2; exit 1\n")]);
+    let (code, text, _) = output(lab.command("check"));
+    assert_eq!(code, 4);
+    assert!(text.starts_with("BLOCKED: "), "{text}");
+    assert!(text.contains("\nCommand: sh test.sh\n"), "{text}");
+    assert!(
+        text.contains("  | 40\n") && !text.contains("  | 5\n"),
+        "{text}"
+    );
+    assert!(text.contains("  | no database\n"), "{text}");
+    assert!(
+        text.contains("\nNext: run the command in a fresh clone of this commit"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_run_that_stops_after_a_survivor_says_both() {
+    let lab = Lab::new();
+    lab.change(&[(
+        "test.sh",
+        ". ./src/limit.sh\nallow 1 || exit 7\nallow 9 && exit 1\nexit 0\n",
+    )]);
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 1"),
+    ]));
+    let (code, text, _) = output(lab.command("check"));
+    assert_eq!(code, 1);
+    assert!(text.contains("src/limit.sh:3: survived"), "{text}");
+    assert!(text.contains("The run also stopped early: "), "{text}");
+    assert!(text.contains("exited 7"), "{text}");
+}
+
+#[test]
+fn a_pass_names_what_it_does_not_cover() {
+    let lab = Lab::new();
+    lab.change(&[("src/z.sh", "echo 1\n")]);
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 2"),
+        mutant("-lt 3", "-lt 03"),
+    ]));
+    let (_, report) = lab.check();
+    lab.dismiss(&report["mutants"][2]["id"]);
+    let mut command = lab.command("check");
+    command.arg("--dismissals").arg(lab.path("d.json"));
+    let (code, text, _) = output(command);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("Dismissed by a reviewer: 1 mutant(s)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Changed files without a killed mutant: src/z.sh\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn uncommitted_changes_are_named() {
+    let lab = Lab::new();
+    lab.write("test.sh", "exit 0\n");
+    lab.write("new.sh", "exit 0\n");
+    let (code, _, error) = output(lab.command("check"));
+    assert_eq!(
+        (code, error.as_str()),
+        (
+            0,
+            "warning: uncommitted changes are not tested: test.sh, new.sh\n"
+        )
+    );
+    // They say nothing about another commit.
+    git(&lab.repo(), &["checkout", "-qf", "--detach", "main~1"]);
+    assert_eq!(output(lab.command("check")).2, "");
+}
+
+#[test]
+fn a_failed_call_does_not_lose_the_answers_that_are_paid() {
+    let lab = Lab::new();
+    let config = two_requests(&lab);
+    let root = lab.dir.path().display();
+    let script = |z: &str| {
+        let text = format!(
+            "#!/bin/sh\ncat > {root}/r-$$\nif grep -q 'FILE src/z.sh' {root}/r-$$; then echo z >> {root}/calls; {z}; fi\n\
+             echo limit >> {root}/calls\ncat {root}/answer\n"
+        );
+        fs::write(lab.path("generator"), text).unwrap();
+    };
+    script("sleep 2; exit 1");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!((code, lab.calls()), (4, 2), "{report:#}");
+    let plan = fs::read_to_string(lab.path("plan.json")).unwrap();
+    assert!(
+        plan.contains("-le 3") && !plan.contains("src/z.sh"),
+        "{plan}"
+    );
+
+    let answer = "echo '{\"schema\":1,\"mutants\":[{\"file\":\"src/z.sh\",\"search\":\"echo 1\",\"replace\":\"echo 2\"}]}'";
+    script(&format!("{answer}; exit 0"));
+    let (_, report) = lab.check_with(&config);
+    assert_eq!(report["plan"]["calls"], 1, "{report:#}");
+    assert_eq!(report["mutants"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn a_failed_run_keeps_every_mutant_of_other_code() {
+    let lab = Lab::new();
+    assert_eq!(lab.check().0, 0);
+    // Without its test, one of the saved mutants would survive now.
+    lab.change(&[("test.sh", ". ./src/limit.sh\nallow 2 || exit 1\nexit 0\n")]);
+    let was = git(&lab.repo(), &["rev-parse", "main"]);
+    lab.change(&[("src/limit.sh", &HEAD.replace("-lt 3", "-lt 4"))]);
+    lab.generator("not json");
+    assert_eq!(lab.check().0, 4);
+    git(&lab.repo(), &["reset", "-q", "--hard", &was]);
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+}
+
+/// A test that prints a Jest report. The state of each run comes from the list, and the last one is repeated.
+fn jest_runs(
+    lab: &Lab,
+    states: &str,
+) -> PathBuf {
+    let runs = lab.path("runs");
+    let script = format!(
+        "echo x >> {0}\nn=$(($(wc -l < {0})))\nset -- {states}\n[ $n -le $# ] || n=$#\nshift $((n - 1))\n\
+         case $1 in pass) suite=passed; cases='{{\"fullName\":\"t\",\"status\":\"passed\"}}';;\n\
+         fail) suite=failed; cases='{{\"fullName\":\"t\",\"status\":\"failed\"}}';;\n\
+         *) suite=failed; cases=;; esac\n\
+         echo '{{\"testResults\":[{{\"name\":\"f\",\"status\":\"'$suite'\",\"assertionResults\":['$cases']}}]}}' > $OUT\n\
+         [ $suite = passed ]\n",
+        runs.display()
+    );
+    lab.change(&[("test.sh", &script)]);
+    let config = lab.config_with(
+        r#"[["sh", "test.sh"]]"#,
+        r#"[["sh", "-c", "OUT={report} sh test.sh"]]"#,
+    );
+    let text = fs::read_to_string(&config).unwrap();
+    let old = r#"evidence = { format = "exit-code", killed = [1], no_tests = [4] }"#;
+    assert!(text.contains(old));
+    let text = text.replace(old, r#"evidence = { format = "jest-json" }"#);
+    fs::write(&config, text).unwrap();
+    config
+}
+
+#[test]
+fn a_crash_that_happens_only_once_hides_no_survivor() {
+    for (states, code, status) in [
+        ("pass crash pass", 1, "survived"),
+        ("pass crash crash pass", 4, "check_failed"),
+        ("pass fail fail pass", 0, "killed"),
+    ] {
+        let lab = Lab::new();
+        let config = jest_runs(&lab, states);
+        let text = fs::read_to_string(&config).unwrap();
+        let text = text.replace("[limits]", "[limits]\nmin_killed = 1");
+        fs::write(&config, text).unwrap();
+        lab.generator(&answer(&[mutant("-lt 3", "-le 3")]));
+        let (got, report) = lab.check_with(&config);
+        assert_eq!(got, code, "{states}: {report:#}");
+        assert_eq!(report["mutants"][0]["status"], status, "{states}");
+    }
+    for states in ["pass crash fail pass", "pass fail crash pass"] {
+        let lab = Lab::new();
+        let config = jest_runs(&lab, states);
+        lab.generator(&answer(&[mutant("-lt 3", "-le 3")]));
+        let (code, report) = lab.check_with(&config);
+        assert_eq!(
+            (code, &report["failure"]["stage"]),
+            (4, &json!("test")),
+            "{states}: {report:#}"
+        );
+    }
+}
+
+#[test]
+fn a_moved_base_does_not_hide_the_open_survivors() {
+    let lab = with_a_survivor();
+    assert_eq!(lab.check().0, 1);
+    lab.write("test.sh", "exit 0\n");
+    lab.commit();
+    let (code, report) = lab.check();
+    let reason = report["reason"].as_str().unwrap();
+    assert_eq!((code, &report["verdict"]), (0, &json!("NOT_APPLICABLE")));
+    assert!(
+        reason.ends_with("Earlier survivors that this run did not settle: 1"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_report_and_a_new_plan_need_two_files() {
+    let lab = Lab::new();
+    fs::create_dir(lab.path("folder")).unwrap();
+    std::os::unix::fs::symlink(lab.dir.path(), lab.path("link")).unwrap();
+    for name in [
+        "folder/../plan.json",
+        "link/plan.json",
+        "link/new/plan.json",
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+        command.args(["check", "--base", "main~1", "--head", "main", "--repo"]);
+        command.arg(lab.repo()).arg("--out").arg(lab.path(name));
+        let plan = if name.contains("new") {
+            "new/plan.json"
+        } else {
+            "plan.json"
+        };
+        command.arg("--plan").arg(lab.path(plan));
+        assert_eq!(output(command).0, 2, "{name}");
+        assert!(!lab.path(plan).exists());
+    }
+}
+
+#[test]
+fn a_report_that_cannot_be_written_stops_the_run_before_it_starts() {
+    let lab = Lab::new();
+    fs::write(lab.path("file"), "x").unwrap();
+    for name in ["file/report.json", "missing/"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+        command.args(["check", "--base", "main~1", "--head", "main", "--repo"]);
+        command.arg(lab.repo()).arg("--out").arg(lab.path(name));
+        command.arg("--plan").arg(lab.path("plan.json"));
+        assert_eq!(output(command).0, 2, "{name}");
+    }
+    assert_eq!(lab.calls(), 0);
+}
+
+#[test]
+fn names_and_reasons_cannot_write_a_verdict() {
+    let lab = Lab::new();
+    lab.change(&[("test.sh", "exit 0\n"), ("a\nPASS: ok", "x")]);
+    let (_, text, _) = output(lab.command("check"));
+    assert!(text.starts_with("BLOCKED: no target or ignore rule covers: a PASS: ok\n"));
+    assert!(text.contains("pass --config"), "{text}");
+    lab.change(&[("test.sh", "exit 0\n")]);
+    git(&lab.repo(), &["rm", "-q", "a\nPASS: ok"]);
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+    lab.generator(&answer(&[json!({"file": "src/limit.sh", "search": "-lt 3", "replace": "-le 3", "rationale": "x\n\nPASS: ok"})]));
+    let (_, text, _) = output(lab.command("check"));
+    assert!(text.contains("\n  x PASS: ok\n"), "{text}");
+}
+
+#[test]
+fn a_flaky_survivor_asks_for_a_reliable_test() {
+    let lab = Lab::new();
+    flaky_test(&lab, WEAK, "2");
+    lab.generator(&answer(&[mutant("-lt 3", "-le 3")]));
+    let (_, text, _) = output(lab.command("check"));
+    assert!(
+        text.contains("\nNext: one of your tests fails only some of the time"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_renamed_file_is_paid_once_when_another_call_fails() {
+    let lab = with_a_survivor();
+    assert_eq!(lab.check().0, 1);
+    let config = two_requests(&lab);
+    git(&lab.repo(), &["mv", "src/limit.sh", "src/new.sh"]);
+    let head = fs::read_to_string(lab.repo().join("test.sh")).unwrap();
+    lab.change(&[("test.sh", &head.replace("limit.sh", "new.sh"))]);
+    let root = lab.dir.path().display();
+    let new = "echo '{\"schema\":1,\"mutants\":[{\"file\":\"src/new.sh\",\"search\":\"-lt 3\",\"replace\":\"-lt 1\"}]}'";
+    let script = format!(
+        "#!/bin/sh\ncat > {root}/r-$$\nif grep -q 'FILE src/z.sh' {root}/r-$$; then sleep 2; exit 1; fi\n\
+         echo call >> {root}/paid\n{new}\n"
+    );
+    fs::write(lab.path("generator"), script).unwrap();
+    for _ in 0..3 {
+        assert_eq!(lab.check_with(&config).0, 4);
+    }
+    let paid = fs::read_to_string(lab.path("paid")).unwrap();
+    assert_eq!(paid.lines().count(), 1);
+}
+
+#[test]
+fn a_moved_survivor_reopens_the_same_edit_in_its_new_file() {
+    let lab = Lab::new();
+    lab.change(&[("src/copy.sh", HEAD), ("test.sh", WEAK)]);
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-gt 3"),
+    ]));
+    assert_eq!(lab.check().0, 1);
+    let plan = lab.path("plan.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    let mut closed = mutant("-lt 3", "-le 3");
+    closed["file"] = json!("src/copy.sh");
+    saved["files"]["src/copy.sh"]["mutants"] = json!([closed]);
+    fs::write(&plan, saved.to_string()).unwrap();
+
+    git(&lab.repo(), &["rm", "-q", "src/limit.sh"]);
+    let weak = WEAK.replace("limit.sh", "copy.sh");
+    let code = format!("{HEAD}# end\n");
+    lab.change(&[("src/copy.sh", &code), ("test.sh", &weak)]);
+    let mut others = [mutant("-lt 3", "-gt 3"), mutant("-lt 3", "-lt 0")];
+    for other in &mut others {
+        other["file"] = json!("src/copy.sh");
+    }
+    lab.generator(&answer(&others));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_survivor_follows_its_code_into_a_file_that_was_there_before() {
+    let lab = with_a_survivor();
+    assert_eq!(lab.check().0, 1);
+    let body = fs::read_to_string(lab.repo().join("src/limit.sh")).unwrap();
+    let test = fs::read_to_string(lab.repo().join("test.sh")).unwrap();
+    git(&lab.repo(), &["checkout", "-q", "main~1"]);
+    lab.change(&[("src/old.sh", "echo old >/dev/null\n")]);
+    git(&lab.repo(), &["rm", "-q", "src/limit.sh"]);
+    git(&lab.repo(), &["checkout", "-qB", "main"]);
+    lab.write("src/old.sh", &body);
+    lab.write("src/added.sh", "echo 1\n");
+    lab.write("test.sh", &test.replace("limit.sh", "old.sh"));
+    lab.commit();
+    let mut other = mutant("-lt 3", "-gt 3");
+    other["file"] = json!("src/old.sh");
+    lab.generator(&answer(&[other]));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+    assert_eq!(report["plan"]["outdated_survivors"], json!([]));
+}
+
+#[test]
+fn a_pass_names_a_survivor_that_it_did_not_test() {
+    let lab = with_a_survivor();
+    assert_eq!(lab.check().0, 1);
+    let code = fs::read_to_string(lab.repo().join("src/limit.sh")).unwrap();
+    lab.write(
+        "src/limit.sh",
+        &format!("{code}more() {{\n  [ \"$1\" = 7 ]\n}}\n"),
+    );
+    let test = fs::read_to_string(lab.repo().join("test.sh")).unwrap();
+    let more = test.replace("exit 0", "more 7 || exit 1\nmore 8 && exit 1\nexit 0");
+    lab.write("test.sh", &more);
+    lab.commit();
+    lab.generator(&answer(&[mutant("= 7", "= 8"), mutant("= 7", "= 9")]));
+    let (code, report) = lab.check();
+    let reason = report["reason"].as_str().unwrap();
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("PASS")),
+        "{report:#}"
+    );
+    assert!(reason.ends_with("this run did not settle: 1"), "{reason}");
+}
+
+#[test]
+fn a_check_that_fails_only_once_hides_no_survivor() {
+    let lab = Lab::new();
+    lab.change(&[("test.sh", "exit 0\n")]);
+    let runs = lab.path("runs");
+    let check = format!(
+        r#"["sh", "-c", "echo x >> {0}; [ $(wc -l < {0}) != 2 ] || {{ echo syntax error; exit 1; }}"]"#,
+        runs.display()
+    );
+    let config = lab.config_with(r#"["sh", "-n", "{file}"]"#, &check);
+    lab.generator(&answer(&[mutant("-lt 3", "-le 3")]));
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (
+            code,
+            &report["mutants"][0]["status"],
+            &report["mutants"][0]["flaky"]
+        ),
+        (1, &json!("survived"), &json!(true)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_file_with_only_broken_mutants_is_tested_again_after_the_run() {
+    let lab = Lab::new();
+    let broken = lab.path("broken");
+    // The first mutant of z.sh leaves something behind that breaks its check for good.
+    let check = format!(
+        r#"["sh", "-c", "grep -q 'echo 2' {{file}} && : > {0}; case {{file}} in *z.sh) [ ! -e {0} ] || {{ echo syntax error; exit 1; }};; esac"]"#,
+        broken.display()
+    );
+    lab.change(&[("src/z.sh", "echo 1\n")]);
+    let config = lab.config_with(r#"["sh", "-n", "{file}"]"#, &check);
+    lab.generator(&answer(&[
+        json!({"file": "src/z.sh", "search": "echo 1", "replace": "echo 2"}),
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 2"),
+    ]));
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("check")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn the_config_in_use_is_not_called_untested() {
+    let lab = Lab::new();
+    lab.write(
+        "other.toml",
+        &fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap(),
+    );
+    let mut command = lab.command("check");
+    command.arg("--config").arg(lab.repo().join("other.toml"));
+    assert_eq!(output(command).2, "");
+}
+
+#[test]
+fn a_generator_that_is_not_found_is_a_question_of_path() {
+    let lab = Lab::new();
+    let script = "#!/bin/sh\nexec /usr/bin/env no-such-generator\n";
+    fs::write(lab.path("generator"), script).unwrap();
+    let (code, text, _) = output(lab.command("check"));
+    assert_eq!(code, 4);
+    assert!(text.contains("\nNext: put the generator"), "{text}");
+}
+
+#[test]
+fn advice_with_a_gap_still_confirms_its_kills() {
+    let lab = Lab::new();
+    lab.change(&[("test.sh", WEAK)]);
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-gt 3"),
+    ]));
+    let (code, report) = advise(&lab, &with_tests(&lab, "\"*.sh\""));
+    assert_eq!(
+        (code, &report["verdict"], &report["kills_confirmed"]),
+        (0, &json!("GAPS"), &json!(true)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_dismissed_flaky_survivor_gives_no_advice() {
+    let lab = Lab::new();
+    // The first mutant fails once in both runs of saboteur.
+    flaky_test(&lab, WEAK, "2|6");
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 03"),
+    ]));
+    let (_, report) = lab.check();
+    assert_eq!(report["mutants"][0]["flaky"], true, "{report:#}");
+    assert_eq!(lab.dismiss(&report["mutants"][0]["id"]).0, 1);
+    let mut command = lab.command("check");
+    command.arg("--dismissals").arg(lab.path("d.json"));
+    fs::write(lab.path("runs"), "x\nx\nx\nx\n").unwrap();
+    let (_, text, _) = output(command);
+    assert!(text.contains("\nNext: write a test that fails"), "{text}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(lab.path("report.json")).unwrap()).unwrap();
+    assert_eq!(report["mutants"][0]["flaky"], true, "{report:#}");
+}
+
+#[test]
+fn the_last_clean_run_gets_the_full_baseline_time() {
+    let lab = Lab::new();
+    // Clean code is slow and mutants are fast. The first clean run leaves too little of the limit for another one.
+    use_test(
+        &lab,
+        "grep -q -e '-lt 3' src/limit.sh || exit 1\nsleep 3\nexit 0\n",
+    );
+    let config = lab.config_with("[limits]", "[limits]\nbaseline_secs = 5");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(code, 0, "{report:#}");
+}
+
+/// The config with a Rust target beside the shell one.
+fn with_rust(lab: &Lab) {
+    fs::create_dir(lab.repo().join("rust")).unwrap();
+    lab.config(
+        "[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+         test = [[\"true\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+}
+
+#[test]
+fn rust_code_that_cannot_be_read_is_never_called_unchanged() {
+    let lab = Lab::new();
+    with_rust(&lab);
+    // Rust skips the first line, but its open quote hides the tokens after it.
+    lab.write("rust/a.rs", "#!/bin/run \"\nfn a() -> u8 { 1 }\n");
+    lab.commit();
+    lab.write("rust/a.rs", "#!/bin/run \"\nfn a() -> u8 { 2 }\n");
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_deleted_rust_file_that_is_not_text_is_blocked() {
+    let lab = Lab::new();
+    with_rust(&lab);
+    fs::write(lab.repo().join("rust/a.rs"), b"// \xff\nfn a() {}\n").unwrap();
+    lab.commit();
+    fs::remove_file(lab.repo().join("rust/a.rs")).unwrap();
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("nothing_to_mutate")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn the_generator_gets_only_the_variables_it_is_allowed() {
+    let lab = Lab::new();
+    let answer = answer(&[mutant("-lt 3", "-le 3"), mutant("-lt 3", "-lt 2")]);
+    let script = format!("#!/bin/sh\n[ -z \"$PRIVATE\" ] || exit 1\necho '{answer}'\n");
+    fs::write(lab.path("generator"), script).unwrap();
+    let mut command = lab.command("check");
+    command.env("PRIVATE", "x");
+    let (code, report) = lab.finish(command);
+    assert_eq!(code, 0, "{report:#}");
 }

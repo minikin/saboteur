@@ -1,0 +1,738 @@
+//! One private clone, and every command that runs in it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime};
+
+use tempfile::TempDir;
+
+use crate::config::{Config, Language, Setup, Target};
+use crate::evidence::{self, Outcome};
+use crate::exec::{self, Interrupt, Output, Spec};
+use crate::lines::Lines;
+use crate::repo::{Workspace, sha256};
+use crate::report::{MutantResult, Status};
+use crate::rust_lang;
+use crate::stop::{Failure, Result, Stage, Stop, internal};
+
+/// A changed production file.
+pub struct Subject {
+    pub path: String,
+    pub local: String,
+    pub target: usize,
+    pub base_text: Option<String>,
+    pub head_text: String,
+    pub head_blob: String,
+    pub base_blob: String,
+    pub touched: Lines,
+    /// Set when the file started or stopped being a program: the versions before and after.
+    pub new_mode: Option<(String, String)>,
+    pub hidden: Lines,
+    pub head_key: String,
+}
+
+/// Clean runs and mutants have separate limits, so a slow clean run takes nothing from the mutants.
+#[derive(Clone, Copy)]
+pub struct Clock {
+    pub baseline_left: Duration,
+    pub baseline_spent: Duration,
+    /// The end of the time for everything after the baseline.
+    pub deadline: Instant,
+}
+
+impl Clock {
+    pub fn spend(
+        &mut self,
+        time: Duration,
+    ) {
+        self.baseline_left = self.baseline_left.saturating_sub(time);
+        self.baseline_spent += time;
+        self.deadline += time;
+    }
+}
+
+type Key = (usize, Vec<String>);
+
+/// What a test command said, its output, and the command itself.
+type TestRun = (Outcome, Output, Vec<String>);
+
+pub struct Worker {
+    config: Arc<Config>,
+    interrupt: Interrupt,
+    workspace: Workspace,
+    /// Its own folder for temporary files, when other workers run at the same time.
+    alone: Option<TempDir>,
+    pub clock: Clock,
+    /// Check commands that accept the clean code.
+    checked: BTreeSet<Key>,
+    /// Test commands that pass on the clean code, and how long they took.
+    tests: BTreeMap<Key, Duration>,
+}
+
+pub fn left(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
+pub fn out_of_time(deadline: Instant) -> Result<()> {
+    if left(deadline).is_zero() {
+        return Err(Failure::new(Stage::Budget, "the total time ran out").into());
+    }
+    Ok(())
+}
+
+pub fn diff_failure(
+    path: &str,
+    why: impl std::fmt::Display,
+) -> Stop {
+    Failure::new(Stage::Diff, format!("{path}: {why}")).into()
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+impl Worker {
+    pub fn new(
+        config: Arc<Config>,
+        interrupt: Interrupt,
+        workspace: Workspace,
+        clock: Clock,
+        has_neighbours: bool,
+    ) -> Result<Self> {
+        let alone = has_neighbours
+            .then(tempfile::tempdir)
+            .transpose()
+            .map_err(|e| internal("temporary folder", e))?;
+        Ok(Self {
+            config,
+            interrupt,
+            workspace,
+            alone,
+            clock,
+            checked: BTreeSet::new(),
+            tests: BTreeMap::new(),
+        })
+    }
+
+    /// Run the setup commands, then make sure the clone holds the text we are going to mutate.
+    pub fn set_up(
+        &self,
+        subjects: &[Subject],
+        deadline: Instant,
+    ) -> Result<()> {
+        let used: BTreeSet<usize> = subjects.iter().map(|s| s.target).collect();
+        for index in used {
+            let target = &self.config.targets[index];
+            let root = self.workspace.root.join(&target.root);
+            for (step, setup) in target.setup.iter().enumerate() {
+                let marker = self.workspace.state.join(format!("{index}-{step}"));
+                self.run_setup(target, setup, &root, &marker, deadline)?;
+            }
+        }
+        self.workspace.keep(&self.interrupt)?;
+        // A smudge filter or a line-ending rule would make our copy differ from the text we mutate.
+        for subject in subjects {
+            let on_disk = fs::read(self.workspace.root.join(&subject.path))
+                .map_err(|e| diff_failure(&subject.path, e))?;
+            if on_disk != subject.head_text.as_bytes() {
+                return Err(diff_failure(
+                    &subject.path,
+                    "the checked-out file differs from the committed one",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.workspace.root
+    }
+
+    /// Forget the clean runs, so that `prove` repeats them under the conditions the mutants will meet.
+    pub fn forget(&mut self) {
+        self.checked.clear();
+        self.tests.clear();
+    }
+
+    /// Build and test the clean code with every command a mutant in this file will need.
+    pub fn prove(
+        &mut self,
+        subject: &Subject,
+    ) -> Result<()> {
+        let started = Instant::now();
+        let deadline = started + self.clock.baseline_left;
+        let config = Arc::clone(&self.config);
+        let target = &config.targets[subject.target];
+        if let Some(template) = &target.check
+            && let Some(argv) = self.render(subject, template, None)?
+            && !self.checked.contains(&(subject.target, argv.clone()))
+        {
+            self.clean_check(
+                subject,
+                left(deadline),
+                Stage::Baseline,
+                "the clean code fails its check",
+            )?;
+            self.checked.insert((subject.target, argv));
+        }
+        for template in &target.test {
+            let Some(argv) = self.render(subject, template, None)? else {
+                continue;
+            };
+            let key = (subject.target, argv);
+            if !self.tests.contains_key(&key) {
+                let elapsed = self.clean_test(subject, template, left(deadline))?;
+                self.tests.insert(key, elapsed);
+            }
+        }
+        self.clock.spend(started.elapsed());
+        Ok(())
+    }
+
+    /// How long all clean tests of this worker take together.
+    pub fn clean_time(&self) -> Duration {
+        self.tests.values().sum()
+    }
+
+    /// Wait without holding up a run that was stopped.
+    pub fn pause(
+        &self,
+        time: Duration,
+    ) {
+        let end = Instant::now() + time;
+        while !left(end).is_zero() && !self.interrupt.is_set() {
+            sleep(left(end).min(Duration::from_millis(50)));
+        }
+    }
+
+    /// Tests that fail on clean code after the last mutant would have "killed" anything.
+    pub fn confirm<'a>(
+        &self,
+        killed: impl Iterator<Item = &'a Subject>,
+    ) -> Result<()> {
+        // It repeats part of the baseline, so it gets the baseline's time and not what the mutants left over.
+        let limit = Duration::from_secs(self.config.limits.baseline_secs);
+        let mut done = BTreeSet::new();
+        for subject in killed {
+            self.confirm_check(subject, limit, &mut done)?;
+            for template in &self.config.targets[subject.target].test {
+                let Some(argv) = self.render(subject, template, None)? else {
+                    continue;
+                };
+                if done.insert((subject.target, argv)) {
+                    self.clean_test(subject, template, limit)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn confirm_check(
+        &self,
+        subject: &Subject,
+        limit: Duration,
+        done: &mut BTreeSet<Key>,
+    ) -> Result<()> {
+        let Some(template) = &self.config.targets[subject.target].check else {
+            return Ok(());
+        };
+        if let Some(argv) = self.render(subject, template, None)?
+            && done.insert((subject.target, argv))
+        {
+            let why = "the clean check fails after the run";
+            self.clean_check(subject, limit, Stage::Check, why)?;
+        }
+        Ok(())
+    }
+
+    fn clean_check(
+        &self,
+        subject: &Subject,
+        limit: Duration,
+        stage: Stage,
+        why: &str,
+    ) -> Result<()> {
+        match self.check(subject, limit, stage)? {
+            Some((mut out, argv)) if !out.succeeded() => {
+                Err(out.failure(stage, why, &argv)?.into())
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// Put the mutated text in place, judge it, and put the clean text back. An error ends the run, and the next one
+    /// starts with fresh files.
+    pub fn test(
+        &mut self,
+        subject: &Subject,
+        text: &str,
+        twice: bool,
+        result: &mut MutantResult,
+    ) -> Result<()> {
+        self.prove(subject)?;
+        out_of_time(self.clock.deadline)?;
+        let file = self.workspace.root.join(&subject.path);
+        let write = |text| {
+            write_as_new(&file, text).map_err(|e| internal("write a mutant", e))?;
+            self.workspace.keep_file(&subject.path, &self.interrupt)
+        };
+        write(text)?;
+        result.status = self.judge(subject, twice, result)?;
+        write(&subject.head_text)
+    }
+
+    /// What keeps this worker's commands away from the files of the others. It wins over the config.
+    fn own_env(
+        &self,
+        target: &Target,
+    ) -> Vec<(String, OsString)> {
+        let Some(temporary) = &self.alone else {
+            return Vec::new();
+        };
+        let mut env = vec![("TMPDIR".to_owned(), temporary.path().into())];
+        if target.language == Some(Language::Rust) {
+            // One build folder for all clones, set by the user's Cargo config, would mix up their test programs.
+            for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+                env.push((name.to_owned(), self.workspace.build.clone().into()));
+            }
+        }
+        env
+    }
+
+    fn run_setup(
+        &self,
+        target: &Target,
+        setup: &Setup,
+        root: &Path,
+        marker: &Path,
+        deadline: Instant,
+    ) -> Result<()> {
+        let mut parts = vec![format!("{:?} {:?}", setup.run, target.env).into_bytes()];
+        if self.alone.is_some() && target.language == Some(Language::Rust) {
+            // The setup may have filled the build folder, and without neighbours that is another one.
+            parts.push(self.workspace.build.as_os_str().as_encoded_bytes().to_vec());
+        }
+        for input in &setup.inputs {
+            let bytes = fs::read(root.join(input)).map_err(|e| {
+                let message = format!("setup input {input} of target {}: {e}", target.name);
+                Failure::new(Stage::Baseline, message)
+            })?;
+            parts.push(bytes);
+        }
+        let digest = sha256(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        if !setup.inputs.is_empty() && fs::read_to_string(marker).is_ok_and(|done| done == digest) {
+            return Ok(());
+        }
+        let _ = fs::remove_file(marker);
+        let limit = left(deadline);
+        let mut out = self.command(target, &setup.run, root, None, limit, Stage::Baseline)?;
+        if !out.succeeded() {
+            let failure = out.failure(Stage::Baseline, "setup failed", &setup.run)?;
+            return Err(failure.into());
+        }
+        fs::write(marker, digest).map_err(|e| internal("setup marker", e))
+    }
+
+    fn command(
+        &self,
+        target: &Target,
+        argv: &[String],
+        cwd: &Path,
+        stdin: Option<&[u8]>,
+        limit: Duration,
+        stage: Stage,
+    ) -> Result<Output> {
+        let env: Vec<_> = target
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), OsString::from(v)))
+            .chain(self.own_env(target))
+            .collect();
+        exec::run(
+            &Spec {
+                argv,
+                cwd,
+                only_env: None,
+                env: &env,
+                stdin,
+                limit,
+            },
+            stage,
+            &self.interrupt,
+        )
+    }
+
+    /// Without a parser, a blank line or a trailing space can still be part of a string.
+    pub fn knows_syntax(
+        &self,
+        subject: &Subject,
+    ) -> bool {
+        let target = &self.config.targets[subject.target];
+        target.normalize.is_some() || target.language.is_some()
+    }
+
+    /// The code reduced to what runs. `Ok(Err(_))` means the text does not parse.
+    pub fn normalize(
+        &self,
+        subject: &Subject,
+        text: &str,
+    ) -> Result<std::result::Result<String, String>> {
+        let target = &self.config.targets[subject.target];
+        let Some(template) = &target.normalize else {
+            return Ok(match target.language {
+                Some(Language::Rust) => rust_lang::runtime_tokens(text),
+                // A mutant should do more than move blank lines and trailing spaces.
+                None => Ok(text
+                    .lines()
+                    .map(str::trim_end)
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")),
+            });
+        };
+        let root = self.workspace.root.join(&target.root);
+        let argv = self.render(subject, template, None)?.ok_or_else(|| {
+            Failure::new(
+                Stage::Baseline,
+                "normalize uses a placeholder that has no value here",
+            )
+        })?;
+        let limit = Duration::from_secs(self.config.limits.mutant_floor_secs);
+        let mut out = self.command(
+            target,
+            &argv,
+            &root,
+            Some(text.as_bytes()),
+            limit,
+            Stage::Baseline,
+        )?;
+        if out.timed_out || out.code.is_none() {
+            return Err(out
+                .failure(Stage::Baseline, "normalize failed", &argv)?
+                .into());
+        }
+        if !out.succeeded() {
+            return Ok(Err(out
+                .failure(Stage::Baseline, "normalize failed", &argv)?
+                .output_tail));
+        }
+        Ok(Ok(sha256(&[&out.stdout()?])))
+    }
+
+    /// Fill in placeholders. `None` when one of them has no value for this file.
+    fn render(
+        &self,
+        subject: &Subject,
+        template: &[String],
+        report: Option<&Path>,
+    ) -> Result<Option<Vec<String>>> {
+        let target = &self.config.targets[subject.target];
+        let uses = |name: &str| template.iter().any(|arg| arg.contains(name));
+        let mut values: Vec<(&str, Option<String>)> = vec![
+            ("{file}", Some(subject.local.clone())),
+            ("{loader}", Some(loader(&subject.path).to_owned())),
+        ];
+        if let Some(report) = report {
+            values.push(("{report}", Some(report.display().to_string())));
+        }
+        if target.language == Some(Language::Rust)
+            && ["{package}", "{cargo_target}", "{module}"]
+                .into_iter()
+                .any(uses)
+        {
+            let facts = rust_lang::cargo_facts(&self.workspace.root, &subject.path)
+                .map_err(|why| Failure::new(Stage::Baseline, why))?;
+            values.push(("{package}", Some(facts.package)));
+            values.push(("{cargo_target}", Some(facts.target_flag.to_owned())));
+            values.push(("{module}", facts.module));
+        }
+        let mut argv = template.to_vec();
+        for (name, value) in values {
+            match value {
+                Some(value) => argv
+                    .iter_mut()
+                    .for_each(|arg| *arg = arg.replace(name, &value)),
+                None if uses(name) => return Ok(None),
+                None => {},
+            }
+        }
+        Ok(Some(argv))
+    }
+
+    fn run_test(
+        &self,
+        subject: &Subject,
+        template: &[String],
+        limit: Duration,
+        stage: Stage,
+    ) -> Result<Option<TestRun>> {
+        let target = &self.config.targets[subject.target];
+        let dir = tempfile::tempdir().map_err(|e| internal("temporary folder", e))?;
+        let report = dir.path().join("report.json");
+        let Some(argv) = self.render(subject, template, Some(&report))? else {
+            return Ok(None);
+        };
+        self.workspace.restore(&self.interrupt)?;
+        let out = self.command(
+            target,
+            &argv,
+            &self.workspace.root.join(&target.root),
+            None,
+            limit,
+            stage,
+        )?;
+        let mut outcome = evidence::read(
+            &target.evidence,
+            out.code,
+            &fs::read(&report).unwrap_or_default(),
+        );
+        if let Outcome::Failed(names) | Outcome::Crashed(names) = &mut outcome {
+            // Runners print absolute paths, and the clone's location means nothing to the reader of a report.
+            let clone = format!("{}/", self.workspace.root.display());
+            for name in names {
+                *name = name.replace(&clone, "");
+            }
+        }
+        Ok(Some((outcome, out, argv)))
+    }
+
+    fn check(
+        &self,
+        subject: &Subject,
+        limit: Duration,
+        stage: Stage,
+    ) -> Result<Option<(Output, Vec<String>)>> {
+        let target = &self.config.targets[subject.target];
+        let Some(template) = &target.check else {
+            return Ok(None);
+        };
+        let argv = self.render(subject, template, None)?.ok_or_else(|| {
+            Failure::new(
+                Stage::Baseline,
+                "check uses a placeholder that has no value here",
+            )
+        })?;
+        self.workspace.restore(&self.interrupt)?;
+        let out = self.command(
+            target,
+            &argv,
+            &self.workspace.root.join(&target.root),
+            None,
+            limit,
+            stage,
+        )?;
+        Ok(Some((out, argv)))
+    }
+
+    fn clean_test(
+        &self,
+        subject: &Subject,
+        template: &[String],
+        limit: Duration,
+    ) -> Result<Duration> {
+        let Some((outcome, mut out, argv)) =
+            self.run_test(subject, template, limit, Stage::Baseline)?
+        else {
+            return Ok(Duration::ZERO);
+        };
+        let why = match outcome {
+            _ if out.timed_out => "the clean tests did not finish".to_owned(),
+            Outcome::Passed | Outcome::NoTests => return Ok(out.elapsed),
+            Outcome::Failed(names) | Outcome::Crashed(names) => {
+                format!("the clean code fails its tests {}", names.join(", "))
+            },
+            Outcome::Unclear(why) => format!("the clean tests gave no clear result, {why}"),
+        };
+        Err(out.failure(Stage::Baseline, why.trim_end(), &argv)?.into())
+    }
+
+    fn test_limit(
+        &self,
+        clean: Duration,
+    ) -> Duration {
+        (clean * 3).max(Duration::from_secs(self.config.limits.mutant_floor_secs))
+    }
+
+    /// With `twice`, a failure counts only when the same command fails again. One can be a flaky test, and then the second
+    /// run decides: a mutant that passes the tests once got past them.
+    fn test_mutant(
+        &self,
+        subject: &Subject,
+        template: &[String],
+        twice: bool,
+        result: &mut MutantResult,
+    ) -> Result<Option<TestRun>> {
+        let Some(key) = self.render(subject, template, None)? else {
+            return Ok(None);
+        };
+        let clean = self.tests.get(&(subject.target, key));
+        let clean = clean.copied().unwrap_or_default();
+        let mut run = || {
+            let limit = self.test_limit(clean).min(left(self.clock.deadline));
+            let run = self.run_test(subject, template, limit, Stage::Test)?;
+            result.test_ms += run.as_ref().map_or(0, |(_, out, _)| millis(out.elapsed));
+            Ok::<_, Stop>(run)
+        };
+        let mut last = run()?;
+        let first = verdict_on_mutant(last.as_ref());
+        if !twice || first.is_none() {
+            return Ok(last);
+        }
+        last = run()?;
+        let second = verdict_on_mutant(last.as_ref());
+        result.flaky |= second != first;
+        if let Some((outcome, ..)) = &mut last
+            && second.is_some()
+            && second != first
+        {
+            *outcome = Outcome::Unclear("the tests failed in one run and broke in the other");
+        }
+        Ok(last)
+    }
+
+    fn judge(
+        &self,
+        subject: &Subject,
+        twice: bool,
+        result: &mut MutantResult,
+    ) -> Result<Status> {
+        let target = &self.config.targets[subject.target];
+        if self.fails_check(subject, twice, result)? {
+            return Ok(Status::CheckFailed);
+        }
+        let mut status = Status::NoTests;
+        for template in &target.test {
+            let Some((outcome, mut out, argv)) =
+                self.test_mutant(subject, template, twice, result)?
+            else {
+                continue;
+            };
+            if out.timed_out {
+                out_of_time(self.clock.deadline)?;
+                return Ok(Status::TimedOut);
+            }
+            match outcome {
+                Outcome::Failed(names) => {
+                    result.failed_tests = names;
+                    return Ok(Status::Killed);
+                },
+                // It never got as far as a test, like code that does not compile.
+                Outcome::Crashed(names) => {
+                    result.failed_tests = names;
+                    return Ok(Status::CheckFailed);
+                },
+                Outcome::Passed => status = Status::Survived,
+                Outcome::NoTests => {},
+                Outcome::Unclear(why) => return Err(out.failure(Stage::Test, why, &argv)?.into()),
+            }
+        }
+        Ok(status)
+    }
+
+    fn fails_check(
+        &self,
+        subject: &Subject,
+        twice: bool,
+        result: &mut MutantResult,
+    ) -> Result<bool> {
+        if !self.is_rejected_by_check(subject, result)? {
+            return Ok(false);
+        }
+        let again = !twice || self.is_rejected_by_check(subject, result)?;
+        result.flaky |= !again;
+        Ok(again)
+    }
+
+    fn is_rejected_by_check(
+        &self,
+        subject: &Subject,
+        result: &mut MutantResult,
+    ) -> Result<bool> {
+        let checked = self.check(subject, left(self.clock.deadline), Stage::Check)?;
+        let Some((mut out, argv)) = checked else {
+            return Ok(false);
+        };
+        result.check_ms += millis(out.elapsed);
+        if out.timed_out {
+            let why = "the total time ran out in a check";
+            return Err(out.failure(Stage::Budget, why, &argv)?.into());
+        }
+        if out.succeeded() {
+            return Ok(false);
+        }
+        let text = out.text()?;
+        let rejects = &self.config.targets[subject.target].check_rejects;
+        if out.code.is_some() && rejects.as_ref().is_some_and(|r| r.0.is_match(&text)) {
+            return Ok(true);
+        }
+        let why = "the check failed for a reason other than the mutant";
+        Err(out.failure(Stage::Check, why, &argv)?.into())
+    }
+}
+
+/// What a run says against the mutant: `Killed`, `CheckFailed` or nothing. Both need a second run, because either can
+/// take a survivor out of sight.
+fn verdict_on_mutant(run: Option<&TestRun>) -> Option<Status> {
+    match run {
+        Some((_, out, _)) if out.timed_out => None,
+        Some((Outcome::Failed(_), ..)) => Some(Status::Killed),
+        Some((Outcome::Crashed(_), ..)) => Some(Status::CheckFailed),
+        _ => None,
+    }
+}
+
+/// Caches such as Python's bytecode compare the size and the full second of the last change. Two mutants can share both,
+/// so each version of the file gets a later second than the one before it. It is never older than now, because build
+/// tools such as Cargo compare it with the time of the last build.
+fn write_as_new(
+    path: &Path,
+    text: &str,
+) -> std::io::Result<()> {
+    let seconds = |time: SystemTime| {
+        let since = time.duration_since(SystemTime::UNIX_EPOCH);
+        since.unwrap_or_default().as_secs()
+    };
+    let changed = || fs::metadata(path)?.modified().map(seconds);
+    // A test can delete the file.
+    let last = changed().unwrap_or_else(|_| seconds(SystemTime::now()));
+    fs::write(path, text)?;
+    if changed()? <= last {
+        let file = fs::File::options().write(true).open(path)?;
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(last + 1))?;
+    }
+    Ok(())
+}
+
+/// What esbuild calls the language of a file.
+fn loader(path: &str) -> &str {
+    let extension = Path::new(path).extension().and_then(|e| e.to_str());
+    match extension.unwrap_or_default() {
+        "mts" | "cts" => "ts",
+        "mjs" | "cjs" => "js",
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loader;
+
+    #[test]
+    fn module_files_use_the_loader_of_their_language() {
+        for (path, wanted) in [
+            ("a/b.ts", "ts"),
+            ("b.mts", "ts"),
+            ("b.cts", "ts"),
+            ("b.mjs", "js"),
+            ("b.cjs", "js"),
+            ("b.tsx", "tsx"),
+            ("Makefile", ""),
+        ] {
+            assert_eq!(loader(path), wanted, "{path}");
+        }
+    }
+}

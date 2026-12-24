@@ -9,6 +9,10 @@ pub enum Stage {
     Diff,
     Uncovered,
     TooLarge,
+    /// Production files changed, but no line in them can carry a mutant.
+    NothingToMutate,
+    /// `advise` has no test to show.
+    NoTestFiles,
     Generator,
     Check,
     Test,

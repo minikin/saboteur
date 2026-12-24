@@ -1,16 +1,22 @@
 schema = 1
-ignore = ["tests/**", "pyproject.toml", "saboteur.toml", ".gitignore", "**/*.md"]
+# A change in these files is not tested. Check that no pattern matches code that ships.
+ignore = [
+  "**/tests/**", "**/test_*.py", "**/*_test.py", "**/tests.py", "**/conftest.py",
+  "pyproject.toml", "saboteur.toml", ".gitignore", "**/*.md",
+]
 
 [generator]
-command = ["/usr/local/bin/saboteur-claude"]
+command = ["/usr/bin/env", "saboteur-claude"]
 pass_env = ["HOME", "PATH"]
 
 [[target]]
 name = "python"
 include = ["**/*.py"]
+# Only for `saboteur advise`.
+tests = ["**/tests/**/*.py", "**/test_*.py", "**/*_test.py", "**/tests.py", "**/conftest.py"]
 env = { PYTHONDONTWRITEBYTECODE = "1", PYTHONPATH = "." }
-check = ["python3", "-m", "py_compile", "{file}"]
+check = ["python3", "-c", "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')", "{file}"]
 check_rejects = "SyntaxError|IndentationError"
-normalize = ["python3", "-c", "import ast,sys; print(ast.dump(ast.parse(sys.stdin.read())))"]
-test = [["python3", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"]]
+normalize = ["python3", "-c", "import ast,sys; print(ast.dump(ast.parse(sys.stdin.buffer.read())))"]
+test = [["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider"]]
 evidence = { format = "exit-code", killed = [1], no_tests = [5] }

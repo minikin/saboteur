@@ -1,8 +1,10 @@
-# Push a tag like v0.1.0 to build the archives that `cargo binstall saboteur` downloads.
+# Push a tag like v0.1.0 to build the archives that `cargo binstall saboteur` downloads, and to release them.
+# Started by hand, it builds and tests the same archives and releases nothing.
 name: release
 on:
   push: { tags: ["v*"] }
-permissions: { contents: write }
+  workflow_dispatch:
+permissions: { contents: read }
 jobs:
   build:
     strategy:
@@ -11,22 +13,30 @@ jobs:
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
           - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: macos-26-intel, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
       - name: The tag must match the crate version
+        if: github.event_name == 'push'
         run: test "$GITHUB_REF_NAME" = "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
       - run: rustup target add "$TARGET"
       - run: cargo build --locked --release --target "$TARGET"
-      - run: tar -czf "saboteur-$TARGET.tar.gz" -C "target/$TARGET/release" saboteur
+      - run: tar -czf "saboteur-$TARGET.tar.gz" LICENSE -C "target/$TARGET/release" saboteur
+      - name: The program in the archive must start
+        run: |
+          mkdir unpacked
+          tar -xzf "saboteur-$TARGET.tar.gz" -C unpacked
+          unpacked/saboteur --version
       - uses: actions/upload-artifact@v7
         with: { name: "${{ matrix.target }}", path: "saboteur-*.tar.gz" }
   publish:
+    if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
+    permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@v8
         with: { merge-multiple: true }

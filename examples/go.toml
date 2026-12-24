@@ -1,15 +1,19 @@
 schema = 1
-ignore = ["**/*_test.go", "go.mod", "go.sum", "saboteur.toml", "**/*.md"]
+# go.mod can hold dependencies and build settings. A change there is not tested.
+ignore = ["**/*_test.go", "go.mod", "go.sum", "saboteur.toml", ".gitignore", "**/*.md"]
 
 [generator]
-command = ["/usr/local/bin/saboteur-claude"]
+command = ["/usr/bin/env", "saboteur-claude"]
 pass_env = ["HOME", "PATH"]
 
 [[target]]
 name = "go"
 include = ["**/*.go"]
-check = ["go", "vet", "./..."]
-check_rejects = 'vet: .*\.go:\d+'
+# Only for `saboteur advise`.
+tests = ["**/*_test.go"]
+# Keep `check`, because `go test` exits with 1 for a build failure too. A complaint of `go vet` is no caught bug.
+check = ["sh", "-c", "go build ./... && go test -vet=off -run '^$' ./..."]
+check_rejects = '\.go:\d+'
 normalize = ["gofmt", "-s"]
-test = [["go", "test", "./..."]]
+test = [["go", "test", "-vet=off", "./..."]]
 evidence = { format = "exit-code", killed = [1] }

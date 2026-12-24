@@ -1,6 +1,6 @@
 #!/bin/sh
 # Generator for the Claude Code CLI. Needs `claude` (signed in) and `jq`.
-# Copy it to the absolute path named in generator.command.
+# Put it in a folder on PATH, outside the repository that you test.
 set -eu
 # macOS finds the login by user name, and pass_env usually leaves USER out.
 export USER="${USER:-$(id -un)}"

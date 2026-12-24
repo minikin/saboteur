@@ -1,9 +1,10 @@
 //! What the tool knows about Rust: test-only items, tokens without comments, and how a file maps to a Cargo target.
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::str::FromStr;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -110,7 +111,7 @@ fn is_test_only(attribute: &Attribute) -> bool {
 
 fn implies_test(condition: &Meta) -> bool {
     let Meta::List(list) = condition else {
-        return condition.path().is_ident("test");
+        return matches!(condition, Meta::Path(path) if path.is_ident("test"));
     };
     let Ok(parts) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
         return false;
@@ -155,14 +156,18 @@ fn write_tokens(
         }
         match token {
             TokenTree::Group(group) => {
+                // The separator that follows the last token also ends the group.
                 out.push_str(&format!("{:?}<", group.delimiter()));
                 write_tokens(group.stream(), out);
-                out.push('>');
             },
             other => out.push_str(&other.to_string()),
         }
-        out.push('\u{1f}');
         index += 1;
+        // `& &` takes a reference where `&&` stops early, so signs that touch stay together.
+        let touches = matches!(token, TokenTree::Punct(p) if p.spacing() == Spacing::Joint);
+        if !touches {
+            out.push('\u{1f}');
+        }
     }
 }
 
@@ -183,6 +188,7 @@ fn doc_attribute(tokens: &[TokenTree]) -> Option<usize> {
 }
 
 pub struct CargoFacts {
+    /// The package as Cargo's `-p` takes it. It holds the path, because a dependency can have the same name.
     pub package: String,
     /// The Cargo flag that builds this file: `--lib` or `--bins`.
     pub target_flag: &'static str,
@@ -217,7 +223,7 @@ pub fn cargo_facts(
         let binary = inside == Path::new("src/main.rs") || inside.starts_with("src/bin");
         let library = dir.join("src/lib.rs").is_file() || manifest.contains_key("lib");
         return Ok(CargoFacts {
-            package: package.to_owned(),
+            package: package_spec(dir, package)?,
             target_flag: if library && !binary {
                 "--lib"
             } else {
@@ -227,6 +233,23 @@ pub fn cargo_facts(
         });
     }
     Err(format!("no Cargo package contains {rel_file}"))
+}
+
+fn package_spec(
+    dir: &Path,
+    name: &str,
+) -> Result<String, String> {
+    // Cargo compares real paths, and the cache folder can be behind a link.
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut spec = "file://".to_owned();
+    for byte in dir.as_os_str().as_bytes() {
+        if byte.is_ascii_graphic() && !b"\"#%<>?\\`{}".contains(byte) {
+            spec.push(char::from(*byte));
+        } else {
+            spec.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(format!("{spec}#{name}"))
 }
 
 fn module_path(inside: &Path) -> Option<String> {
@@ -301,6 +324,22 @@ mod tests {
     }
 
     #[test]
+    fn a_value_named_test_is_not_the_test_condition() {
+        assert!(implies_test(&syn::parse_quote!(test)));
+        assert!(!implies_test(&syn::parse_quote!(test = "x")));
+        assert!(!implies_test(&syn::parse_quote!(all(unix, test = "x"))));
+    }
+
+    #[test]
+    fn a_sign_moved_out_of_brackets_changes_the_tokens() {
+        let of = |body: &str| runtime_tokens(&format!("m! {{ {body} }}\n")).unwrap();
+        assert_ne!(of("(a) > b"), of("(a >) b"));
+        assert_ne!(of("(a) >"), of("(a >)"));
+        assert_ne!(of("((a) b)"), of("((a b))"));
+        assert_ne!(of("(()) a"), of("(() a)"));
+    }
+
+    #[test]
     fn runtime_tokens_ignore_comments_docs_spacing_and_tests() {
         let plain = runtime_tokens("fn a() -> bool { x > 3 }\n").unwrap();
         let noisy =
@@ -333,7 +372,8 @@ mod tests {
         std::fs::write(dir.path().join("x/src/lib.rs"), "").unwrap();
         let facts = |file: &str| {
             let f = cargo_facts(dir.path(), file).unwrap();
-            (f.package, f.target_flag, f.module)
+            let name = f.package.rsplit_once("/x#").unwrap().1.to_owned();
+            (name, f.target_flag, f.module)
         };
         assert_eq!(
             facts("x/src/a/mod.rs"),
@@ -356,5 +396,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(facts("x/src/a.rs").1, "--lib");
+    }
+
+    #[test]
+    fn a_package_is_named_by_its_real_path() {
+        // The expected text is what `cargo metadata` prints for this folder.
+        let name = "a b#%\t\"<>?\\`{}|^[]~'+\u{e9}";
+        let encoded = "a%20b%23%25%09%22%3C%3E%3F%5C%60%7B%7D|^[]~'+%C3%A9";
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(real.join(name)).unwrap();
+        std::os::unix::fs::symlink(real.join(name), real.join("link")).unwrap();
+        assert_eq!(
+            package_spec(&real.join("link"), "my-pkg_2").unwrap(),
+            format!("file://{}/{encoded}#my-pkg_2", real.display())
+        );
+        assert!(package_spec(&real.join("gone"), "pkg").is_err());
     }
 }

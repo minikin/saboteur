@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lines::{Lines, split};
 use crate::repo::sha256;
+use crate::stop::Stop;
 
 pub const PROMPT_VERSION: u32 = 1;
 const CONTEXT_LINES: usize = 20;
@@ -21,6 +22,16 @@ pub struct Mutant {
     pub rationale: String,
 }
 
+impl Mutant {
+    /// The same change, whatever the reason given for it.
+    pub fn is_same_edit(
+        &self,
+        other: &Self,
+    ) -> bool {
+        self.search == other.search && self.replace == other.replace
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedMutant {
     #[serde(flatten)]
@@ -30,32 +41,71 @@ pub struct SavedMutant {
     pub open: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SavedFile {
     /// Hash of everything that decided which mutants were asked for.
     pub key: String,
     pub mutants: Vec<SavedMutant>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// The command that asked for the mutants. Advice is written with the tests in view, so it must never count in a check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Check,
+    Advise,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Plan {
     pub schema: u32,
+    #[serde(default)]
+    pub kind: Kind,
     #[serde(default)]
     pub generator: String,
     pub files: BTreeMap<String, SavedFile>,
 }
 
 impl Plan {
-    /// A plan that cannot be read is not used, which costs a generator call but never a wrong verdict.
-    pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
-            .filter(|plan| plan.schema == 1)
-            .unwrap_or(Self {
+    /// Only a missing or empty file starts a new plan. Anything else that is not a plan is refused and stays as it is,
+    /// because the survivors in a damaged plan would be forgotten.
+    pub fn load(
+        path: &Path,
+        kind: Kind,
+    ) -> Result<Self, Stop> {
+        let refuse = |why: String| {
+            let message = format!(
+                "--plan {} is not a plan that can be used ({why}), repair it or name another file",
+                path.display()
+            );
+            Err(Stop::Usage(message))
+        };
+        let bytes = match std::fs::read(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return refuse(e.to_string()),
+            bytes => bytes.unwrap_or_default(),
+        };
+        if bytes.is_empty() {
+            return Ok(Self {
                 schema: 1,
+                kind,
                 ..Self::default()
-            })
+            });
+        }
+        let plan: Self = match serde_json::from_slice(&bytes) {
+            Ok(plan) => plan,
+            Err(e) => return refuse(e.to_string()),
+        };
+        if plan.schema != 1 {
+            return refuse(format!("schema {} is not supported", plan.schema));
+        }
+        if plan.kind != kind {
+            return Err(Stop::Usage(format!(
+                "--plan {} was made by the other command, check and advise need their own files",
+                path.display()
+            )));
+        }
+        Ok(plan)
     }
 }
 
@@ -67,10 +117,57 @@ pub fn mutant_id(
     sha256(&[&mutant.file, head_text, &mutant.search, &mutant.replace].map(str::as_bytes))
 }
 
+/// Models often answer with `\n`. The file decides which line ending is right.
+fn in_line_endings_of(
+    text: &str,
+    mutant: &Mutant,
+) -> (String, String) {
+    let (mut search, mut replace) = (mutant.search.clone(), mutant.replace.clone());
+    // Without its last line break, the edit would join two lines.
+    if search.ends_with('\n') && !replace.ends_with('\n') && !replace.is_empty() {
+        replace.push('\n');
+    }
+    if text.contains("\r\n") {
+        let adapt = |part: &str| part.replace("\r\n", "\n").replace('\n', "\r\n");
+        replace = adapt(&replace);
+        if !search.contains('\r') {
+            search = adapt(&search);
+        }
+    }
+    (search, replace)
+}
+
+/// Where the text occurs. A copy in hidden lines does not count, because a new test may repeat the code.
+fn place(
+    text: &str,
+    search: &str,
+    hidden: &Lines,
+) -> Result<usize, &'static str> {
+    let mut all = Vec::new();
+    let mut from = 0;
+    while let Some(found) = text[from..].find(search) {
+        all.push(from + found);
+        from += found
+            + text[from + found..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8);
+    }
+    let is_visible = |at: &&usize| !hidden.contains(&(text[..**at].matches('\n').count() + 1));
+    let visible: Vec<usize> = all.iter().filter(is_visible).copied().collect();
+    match (visible.as_slice(), all.as_slice()) {
+        ([at], _) => Ok(*at),
+        ([], [_]) => Err("outside_changed_lines"),
+        ([], []) => Err("search_not_found"),
+        _ => Err("search_not_unique"),
+    }
+}
+
 /// Apply an exact edit. The text must occur once, so there is never a guess about the place.
 pub fn apply(
     mutant: &Mutant,
     text: &str,
+    hidden: &Lines,
 ) -> Result<(String, usize), &'static str> {
     if mutant.search.is_empty() || mutant.search == mutant.replace {
         return Err("empty_edit");
@@ -84,24 +181,8 @@ pub fn apply(
     {
         return Err("too_large");
     }
-    // Models answer with `\n`. The file decides which line ending is right.
-    let crlf = text.contains("\r\n") && !mutant.search.contains('\r');
-    let adapt = |part: &str| {
-        if crlf {
-            part.replace('\n', "\r\n")
-        } else {
-            part.to_owned()
-        }
-    };
-    let (search, mut replace) = (adapt(&mutant.search), adapt(&mutant.replace));
-    if search.ends_with('\n') && !replace.ends_with('\n') && !replace.is_empty() {
-        replace.push_str(if crlf { "\r\n" } else { "\n" });
-    }
-    let at = text.find(&search).ok_or("search_not_found")?;
-    let step = text[at..].chars().next().map_or(1, char::len_utf8);
-    if text[at + step..].contains(&search) {
-        return Err("search_not_unique");
-    }
+    let (search, replace) = in_line_endings_of(text, mutant);
+    let at = place(text, &search, hidden)?;
     let mutated = format!("{}{replace}{}", &text[..at], &text[at + search.len()..]);
     if mutated == text {
         return Err("empty_edit");
@@ -212,10 +293,17 @@ pub struct Response {
     pub mutants: Vec<Mutant>,
 }
 
-const TASK: &str = "\
+const INTRO: &str = "\
 You write mutants for mutation testing. Each mutant is one small, realistic bug in the changed code below. A good test \
-suite must fail on it. The tests are hidden from you on purpose.
+suite must fail on it. ";
 
+const HIDDEN_TESTS: &str = "The tests are hidden from you on purpose.";
+
+const SHOWN_TESTS: &str = "\
+The existing tests are listed at the end, after CODE. Read them and write bugs that they do NOT catch: every existing \
+test must still pass, but the behavior for a real user must be wrong. Say in `rationale` which input goes wrong and how.";
+
+const TASK: &str = "\n\n\
 Good mutants change what the code does for some input:
 - a check, permission or early return that is skipped
 - a condition or boundary that is slightly wrong
@@ -236,16 +324,29 @@ pub fn request(
     batch: &[Segment],
     hints: &[String],
     tried: &[&Mutant],
+    outdated: &[&Mutant],
     max_mutants: usize,
+    tests: Option<&str>,
 ) -> Request {
-    let mut prompt =
-        format!("{TASK}- Return up to {max_mutants} mutants, each with a different kind of bug.\n");
+    let about_tests = if tests.is_some() {
+        SHOWN_TESTS
+    } else {
+        HIDDEN_TESTS
+    };
+    let mut prompt = format!(
+        "{INTRO}{about_tests}{TASK}- Return up to {max_mutants} mutants, each with a different kind of bug.\n"
+    );
     for hint in hints {
         prompt.push_str(&format!("- {hint}\n"));
     }
-    if !tried.is_empty() {
-        prompt.push_str("\nThese were tried already. Write different ones:\n");
-        for mutant in tried {
+    let tried_title = "These were tried already. Write different ones:";
+    let outdated_title = "The tests missed these bugs in an earlier version of this code. Write each of them again, in the \
+                          code as it is now, unless it cannot exist any more:";
+    for (title, mutants) in [(tried_title, tried), (outdated_title, outdated)] {
+        if !mutants.is_empty() {
+            prompt.push_str(&format!("\n{title}\n"));
+        }
+        for mutant in mutants {
             prompt.push_str(&format!(
                 "- {}: {:?} -> {:?}\n",
                 mutant.file, mutant.search, mutant.replace
@@ -257,6 +358,11 @@ pub fn request(
          [{\"file\": \"\", \"search\": \"\", \"replace\": \"\", \"rationale\": \"one sentence\"}]}\n\n",
     );
     prompt.extend(batch.iter().map(|segment| segment.text.as_str()));
+    if let Some(tests) = tests {
+        prompt.push_str(&format!(
+            "=== EXISTING TESTS (read only, never mutate them) ===\n{tests}=== END OF TESTS ===\n"
+        ));
+    }
     let text = serde_json::json!({"type": "string"});
     Request {
         schema: 1,
@@ -295,21 +401,67 @@ mod tests {
 
     #[test]
     fn an_edit_must_match_exactly_once() {
-        assert_eq!(apply(&edit("b", "x"), "a\nb\n"), Ok(("a\nx\n".into(), 2)));
-        assert_eq!(apply(&edit("z", "x"), "a\n"), Err("search_not_found"));
-        assert_eq!(apply(&edit("aa", "x"), "aaa"), Err("search_not_unique"));
-        assert_eq!(apply(&edit("a", "a"), "a"), Err("empty_edit"));
-        assert_eq!(apply(&edit("é", "x"), "éa"), Ok(("xa".into(), 1)));
+        assert_eq!(
+            apply(&edit("b", "x"), "a\nb\n", &Lines::new()),
+            Ok(("a\nx\n".into(), 2))
+        );
+        assert_eq!(
+            apply(&edit("z", "x"), "a\n", &Lines::new()),
+            Err("search_not_found")
+        );
+        assert_eq!(
+            apply(&edit("aa", "x"), "aaa", &Lines::new()),
+            Err("search_not_unique")
+        );
+        assert_eq!(
+            apply(&edit("a", "a"), "a", &Lines::new()),
+            Err("empty_edit")
+        );
+        assert_eq!(
+            apply(&edit("é", "x"), "éa", &Lines::new()),
+            Ok(("xa".into(), 1))
+        );
+    }
+
+    #[test]
+    fn a_copy_in_hidden_lines_does_not_count() {
+        let hidden = Lines::from([3]);
+        assert_eq!(
+            apply(&edit("b", "x"), "a\nb\nb\n", &hidden),
+            Ok(("a\nx\nb\n".into(), 2))
+        );
+        assert_eq!(
+            apply(&edit("c", "x"), "a\nb\nc\n", &hidden),
+            Err("outside_changed_lines")
+        );
     }
 
     #[test]
     fn line_endings_and_final_newlines_are_kept() {
         assert_eq!(
-            apply(&edit("a\nb", "x\ny"), "a\r\nb\r\n"),
+            apply(&edit("a\nb", "x\ny"), "a\r\nb\r\n", &Lines::new()),
             Ok(("x\r\ny\r\n".into(), 1))
         );
-        assert_eq!(apply(&edit("a\n", "x"), "a\nb\n"), Ok(("x\nb\n".into(), 1)));
-        assert_eq!(apply(&edit("a\n", ""), "a\nb\n"), Ok(("b\n".into(), 1)));
+        assert_eq!(
+            apply(&edit("a\n", "x"), "a\nb\n", &Lines::new()),
+            Ok(("x\nb\n".into(), 1))
+        );
+        assert_eq!(
+            apply(&edit("a\n", ""), "a\nb\n", &Lines::new()),
+            Ok(("b\n".into(), 1))
+        );
+    }
+
+    #[test]
+    fn an_answer_with_mixed_line_endings_follows_the_file() {
+        assert_eq!(
+            apply(&edit("a", "x\r\ny"), "a\r\nb\r\n", &Lines::new()),
+            Ok(("x\r\ny\r\nb\r\n".into(), 1))
+        );
+        assert_eq!(
+            apply(&edit("a\r\nb", "x\ny"), "a\r\nb\r\n", &Lines::new()),
+            Ok(("x\r\ny\r\n".into(), 1))
+        );
     }
 
     #[test]

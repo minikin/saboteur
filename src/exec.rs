@@ -1,5 +1,6 @@
 //! Child processes with a deadline. Output goes to files, so a detached child that keeps a stream open cannot hang us.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -21,20 +22,35 @@ const TAIL_BYTES: u64 = 4000;
 
 /// Set by SIGINT or SIGTERM. Every wait checks it, so no command outlives a cancelled run.
 #[derive(Clone, Default)]
-pub struct Interrupt(Arc<AtomicBool>);
+pub struct Interrupt {
+    signal: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+}
 
 impl Interrupt {
     pub fn install() -> Result<Self> {
         let flag = Self::default();
         for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
-            signal_hook::flag::register(signal, Arc::clone(&flag.0))
+            signal_hook::flag::register(signal, Arc::clone(&flag.signal))
                 .map_err(|e| internal("signal handler", e))?;
         }
         Ok(flag)
     }
 
     pub fn is_set(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.signal.load(Ordering::Relaxed) || self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Hears the same signals, and can also be cancelled without stopping anything else.
+    pub fn group(&self) -> Self {
+        Self {
+            signal: Arc::clone(&self.signal),
+            cancelled: Arc::default(),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 }
 
@@ -43,7 +59,7 @@ pub struct Spec<'a> {
     pub cwd: &'a Path,
     /// `Some` starts from an empty environment.
     pub only_env: Option<&'a [String]>,
-    pub env: &'a [(String, String)],
+    pub env: &'a [(String, OsString)],
     pub stdin: Option<&'a [u8]>,
     pub limit: Duration,
 }
@@ -247,6 +263,16 @@ mod tests {
             limit,
         };
         run(&spec, Stage::Test, &Interrupt::default()).unwrap()
+    }
+
+    #[test]
+    fn a_cancelled_group_does_not_stop_the_run() {
+        let run = Interrupt::default();
+        let group = run.group();
+        group.cancel();
+        assert!(group.is_set() && !run.is_set());
+        run.signal.store(true, Ordering::Relaxed);
+        assert!(run.group().is_set());
     }
 
     #[test]

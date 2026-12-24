@@ -1,6 +1,8 @@
 //! Git access. The caller's repository is only read. All work happens in a private clone that borrows its objects.
 
+use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -35,6 +37,20 @@ impl Change {
         self.old_mode == "000000"
     }
 
+    /// The file started or stopped being a program.
+    pub fn changes_mode(&self) -> bool {
+        self.is_file() && !self.added() && self.old_mode != self.new_mode
+    }
+
+    /// Both versions of the file, for the identity of the diff.
+    pub fn versions(&self) -> (String, String) {
+        let version = |mode, blob| format!("{mode} {blob}");
+        (
+            version(&self.old_mode, &self.old_blob),
+            version(&self.new_mode, &self.new_blob),
+        )
+    }
+
     /// Regular files only. Symlinks and submodules have no source text of their own.
     pub fn is_file(&self) -> bool {
         self.new_mode.starts_with("100") && (self.added() || self.old_mode.starts_with("100"))
@@ -55,8 +71,19 @@ fn git(
     args: &[&str],
     interrupt: &Interrupt,
 ) -> Result<Vec<u8>> {
+    git_with(dir, args, &[], interrupt)
+}
+
+fn git_with(
+    dir: &Path,
+    args: &[&str],
+    env: &[(String, OsString)],
+    interrupt: &Interrupt,
+) -> Result<Vec<u8>> {
     let command: Vec<String> = [
         "git",
+        // A replacement or a setting on one machine must not hide a change.
+        "--no-replace-objects",
         "-c",
         "core.hooksPath=/dev/null",
         "-c",
@@ -70,7 +97,7 @@ fn git(
         argv: &command,
         cwd: dir,
         only_env: None,
-        env: &[],
+        env,
         stdin: None,
         limit: GIT_LIMIT,
     };
@@ -115,6 +142,32 @@ impl Repo {
             .map_err(|_| Stop::Usage(format!("{rev:?} is not a commit in this repository")))
     }
 
+    /// Files with changes that are not in `head`, when `head` is what is checked out. It is only for a warning, so a
+    /// failure here is no reason to stop. `git diff` would write the index of the user's repository.
+    pub fn uncommitted(
+        &self,
+        head: &str,
+    ) -> Vec<String> {
+        if self.commit("HEAD").ok().as_deref() != Some(head) {
+            return Vec::new();
+        }
+        let changed = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=normal",
+            "--no-renames",
+            "--ignore-submodules=dirty",
+        ];
+        let names = self.git(&changed).unwrap_or_default();
+        String::from_utf8_lossy(&names)
+            .split_terminator('\0')
+            // Two letters for the state and a space.
+            .filter_map(|entry| entry.get(3..).map(str::to_owned))
+            .collect()
+    }
+
     /// The number of commits between the two. A base that is not an ancestor would mix in changes made by others.
     pub fn distance(
         &self,
@@ -145,6 +198,8 @@ impl Repo {
             "--no-abbrev",
             "--no-renames",
             "--no-ext-diff",
+            "--no-relative",
+            "--ignore-submodules=none",
             base,
             head,
         ])?;
@@ -175,6 +230,21 @@ impl Repo {
         Ok(changes)
     }
 
+    /// Every regular file at a commit.
+    pub fn files(
+        &self,
+        commit: &str,
+    ) -> Result<Vec<String>> {
+        let raw = self.git(&["ls-tree", "-r", "-z", commit])?;
+        // Paths that are not UTF-8 cannot match a pattern in the config.
+        Ok(raw
+            .split(|byte| *byte == 0)
+            .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once('\t'))
+            .filter(|(meta, _)| meta.starts_with("100"))
+            .map(|(_, path)| path.to_owned())
+            .collect())
+    }
+
     pub fn blob(
         &self,
         id: &str,
@@ -191,34 +261,53 @@ impl Repo {
             .ok()
     }
 
-    /// Check out `head` in this repository's private clone. The lock lives as long as the returned value.
-    pub fn workspace(
+    /// This repository's place in the cache. The lock lives as long as the returned value.
+    pub fn home(
         &self,
         cache: &Path,
-        head: &str,
         wait: Duration,
-    ) -> Result<Workspace> {
+    ) -> Result<Home> {
         let common =
             line(&self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
-        let home = cache.join(&sha256(&[common.as_bytes()])[..16]);
+        let dir = cache.join(&sha256(&[common.as_bytes()])[..16]);
         let io = |e| internal("cache folder", e);
-        fs::create_dir_all(&home).map_err(io)?;
-        let lock = File::create(home.join("lock")).map_err(io)?;
+        fs::create_dir_all(&dir).map_err(io)?;
+        // Test runners print real paths, and on macOS the folder for temporary files is behind a link.
+        let dir = fs::canonicalize(dir).map_err(io)?;
+        let lock = File::create(dir.join("lock")).map_err(io)?;
         self.acquire(&lock, wait)?;
-        let workspace = Workspace {
-            root: home.join("clone"),
-            state: home.join("setup"),
+        Ok(Home {
+            dir,
+            objects: Path::new(&common).join("objects"),
             _lock: lock,
+        })
+    }
+
+    /// Check out `head` in one of the private clones. Only one worker may use a number at a time.
+    pub fn workspace(
+        &self,
+        home: &Home,
+        head: &str,
+        number: usize,
+    ) -> Result<Workspace> {
+        let place = |name: &str| match number {
+            0 => home.dir.join(name),
+            _ => home.dir.join(format!("{name}-{number}")),
         };
-        let objects = Path::new(&common).join("objects");
-        if self.check_out(&workspace, &objects, head).is_err() {
+        let workspace = Workspace {
+            root: place("clone"),
+            state: place("setup"),
+            build: place("build"),
+        };
+        let io = |e| internal("cache folder", e);
+        if self.check_out(&workspace, &home.objects, head).is_err() {
             // The clone can be damaged by a power cut. It holds nothing that cannot be rebuilt.
             for dir in [&workspace.root, &workspace.state] {
                 if dir.exists() {
                     fs::remove_dir_all(dir).map_err(io)?;
                 }
             }
-            self.check_out(&workspace, &objects, head)?;
+            self.check_out(&workspace, &home.objects, head)?;
         }
         Ok(workspace)
     }
@@ -279,16 +368,117 @@ impl Repo {
     }
 }
 
+pub struct Home {
+    dir: PathBuf,
+    objects: PathBuf,
+    _lock: File,
+}
+
 pub struct Workspace {
     pub root: PathBuf,
     /// One file per finished setup command.
     pub state: PathBuf,
-    _lock: File,
+    /// Outside the clone, so `git clean` leaves it alone.
+    pub build: PathBuf,
+}
+
+impl Workspace {
+    /// Remember the files as they are after the setup. The list is our own, because a test may use the one of the clone.
+    pub fn keep(
+        &self,
+        interrupt: &Interrupt,
+    ) -> Result<()> {
+        let io = |e| internal("private clone", e);
+        // New files of the setup stay like ignored ones, also in the next run, which may skip the setup.
+        let others = [
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--directory",
+        ];
+        let others = git(&self.root, &others, interrupt)?;
+        let info = self.root.join(".git/info");
+        fs::create_dir_all(&info).map_err(io)?;
+        let mut exclude = File::options()
+            .create(true)
+            .append(true)
+            .open(info.join("exclude"))
+            .map_err(io)?;
+        for path in others
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+        {
+            exclude.write_all(&ignore_rule(path)).map_err(io)?;
+        }
+        let own = self.root.join(".git/index");
+        fs::copy(&own, self.index()).map_err(io)?;
+        // Git reads a file again when it is as new as the list. With a later time it would miss a change made just now.
+        let time = fs::metadata(&own).and_then(|index| index.modified());
+        let copy = File::options().write(true).open(self.index());
+        copy.and_then(|copy| copy.set_modified(time?)).map_err(io)?;
+        self.git(&["add", "--update", "."], interrupt)
+    }
+
+    /// The next `restore` brings back this file as it is now.
+    pub fn keep_file(
+        &self,
+        path: &str,
+        interrupt: &Interrupt,
+    ) -> Result<()> {
+        self.git(&["update-index", "--", path], interrupt)
+    }
+
+    /// Undo what a command did to the files, so that it cannot decide about the next one. Ignored files stay.
+    pub fn restore(
+        &self,
+        interrupt: &Interrupt,
+    ) -> Result<()> {
+        // Files with the right text keep their time, or the build tool would build them again.
+        self.git(&["add", "--refresh", "."], interrupt)?;
+        self.git(
+            &["checkout-index", "--quiet", "--force", "--all"],
+            interrupt,
+        )?;
+        self.git(&["clean", "-ffdq"], interrupt)
+    }
+
+    fn index(&self) -> PathBuf {
+        self.state.join("index")
+    }
+
+    fn git(
+        &self,
+        args: &[&str],
+        interrupt: &Interrupt,
+    ) -> Result<()> {
+        let index = [("GIT_INDEX_FILE".to_owned(), self.index().into())];
+        git_with(&self.root, args, &index, interrupt).map(drop)
+    }
+}
+
+/// A line of a `.gitignore` file that means this path and nothing else.
+fn ignore_rule(path: &[u8]) -> Vec<u8> {
+    let mut rule = b"/".to_vec();
+    for &byte in path {
+        if b"\\*?[ ".contains(&byte) {
+            rule.push(b'\\');
+        }
+        rule.push(byte);
+    }
+    rule.push(b'\n');
+    rule
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ignore_rule_names_one_path() {
+        assert_eq!(ignore_rule(b"a/b"), b"/a/b\n");
+        assert_eq!(ignore_rule(b"!a [*?\\"), b"/!a\\ \\[\\*\\?\\\\\n");
+    }
 
     #[test]
     fn links_and_submodules_are_not_files() {

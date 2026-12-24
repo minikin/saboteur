@@ -1,17 +1,25 @@
 schema = 1
-ignore = ["**/*.test.ts", "**/*.test.tsx", "package.json", "package-lock.json", "tsconfig.json", "saboteur.toml", "**/*.md"]
+# package.json can hold entry points and dependencies. A change there is not tested.
+ignore = [
+  "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/*.spec.tsx", "**/__tests__/**",
+  "package.json", "package-lock.json", "tsconfig.json", "saboteur.toml", ".gitignore", "**/*.md",
+]
 
 [generator]
-command = ["/usr/local/bin/saboteur-claude"]
+command = ["/usr/bin/env", "saboteur-claude"]
 pass_env = ["HOME", "PATH"]
 
 [[target]]
 name = "web"
 include = ["src/**/*.{ts,tsx}"]
+# Only for `saboteur advise`.
+tests = ["**/*.{test,spec}.{ts,tsx}", "**/__tests__/**/*.{ts,tsx}"]
 # Runs again only when an input changes.
 setup = [{ run = ["npm", "ci"], inputs = ["package-lock.json"] }]
 check = ["npx", "tsc", "--noEmit", "--pretty", "false"]
 check_rejects = 'error TS\d+'
+# Remove `normalize` when tsconfig.json sets `emitDecoratorMetadata` or `verbatimModuleSyntax`, or when files use JSX
+# pragmas. esbuild drops what they need here, and it can matter at run time.
 normalize = ["npx", "esbuild", "--loader={loader}", "--minify-whitespace"]
 test = [["npx", "vitest", "related", "--run", "{file}", "--reporter=json", "--outputFile={report}"]]
 evidence = { format = "jest-json" }

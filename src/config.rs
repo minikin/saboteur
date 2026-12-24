@@ -32,6 +32,7 @@ pub struct Limits {
     pub mutant_floor_secs: u64,
     pub min_killed: usize,
     pub prompt_bytes: usize,
+    pub test_bytes: usize,
     pub mutants_per_call: usize,
     pub max_generator_calls: usize,
 }
@@ -44,6 +45,7 @@ impl Default for Limits {
             mutant_floor_secs: 60,
             min_killed: 2,
             prompt_bytes: 26_000,
+            test_bytes: 60_000,
             mutants_per_call: 5,
             max_generator_calls: 12,
         }
@@ -88,6 +90,8 @@ pub struct Target {
     pub check_rejects: Option<Rejects>,
     pub test: Vec<Vec<String>>,
     pub evidence: Evidence,
+    /// Test files that `advise` may show to the generator. `check` never reads this.
+    pub tests: Option<Vec<Pattern>>,
     pub normalize: Option<Vec<String>>,
     #[serde(default)]
     pub prompt_hints: Vec<String>,
@@ -173,6 +177,7 @@ impl Config {
             ("mutant_floor_secs", limits.mutant_floor_secs),
             ("min_killed", limits.min_killed as u64),
             ("prompt_bytes", limits.prompt_bytes as u64),
+            ("test_bytes", limits.test_bytes as u64),
             ("mutants_per_call", limits.mutants_per_call as u64),
             ("max_generator_calls", limits.max_generator_calls as u64),
             ("generator.timeout_secs", self.generator.timeout_secs),
@@ -263,16 +268,31 @@ impl Target {
         &self,
         path: &'p str,
     ) -> Option<&'p str> {
-        let local = if self.root.is_empty() {
-            path
-        } else {
-            path.strip_prefix(self.root.trim_end_matches('/'))?
-                .strip_prefix('/')?
-        };
+        let local = self.local(path)?;
         self.include
             .iter()
             .any(|p| p.matches(local))
             .then_some(local)
+    }
+
+    pub fn may_show(
+        &self,
+        path: &str,
+    ) -> bool {
+        let patterns = self.tests.as_deref().unwrap_or_default();
+        self.local(path)
+            .is_some_and(|local| patterns.iter().any(|p| p.matches(local)))
+    }
+
+    fn local<'p>(
+        &self,
+        path: &'p str,
+    ) -> Option<&'p str> {
+        if self.root.is_empty() {
+            return Some(path);
+        }
+        path.strip_prefix(self.root.trim_end_matches('/'))?
+            .strip_prefix('/')
     }
 }
 
@@ -299,6 +319,9 @@ evidence = { format = "exit-code", killed = [1] }
         assert_eq!(target.covers("web/src/a/b.ts"), Some("src/a/b.ts"));
         assert_eq!(target.covers("websrc/b.ts"), None);
         assert_eq!(target.covers("web/src/b.mts"), None);
+        let tests = BASE.replace("name = \"a\"", "name = \"a\"\ntests = [\"tests/*.ts\"]");
+        let target = &Config::parse(&tests).unwrap().targets[0];
+        assert!(target.may_show("web/tests/a.ts") && !target.may_show("tests/a.ts"));
     }
 
     #[test]
@@ -331,6 +354,7 @@ evidence = { format = "exit-code", killed = [1] }
             ("name = \"a\"", "name = \"a\"\ntypo = 1"),
             ("name = \"a\"", "name = \"a\"\ncheck = [\"c\"]"),
             ("schema = 1", "schema = 1\nlimits = { min_killed = 0 }"),
+            ("schema = 1", "schema = 1\nlimits = { test_bytes = 0 }"),
             (
                 "test = [[\"t\"]]",
                 "test = []\ncheck = [\"c\"]\ncheck_rejects = \"x\"",

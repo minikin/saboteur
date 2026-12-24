@@ -1,8 +1,9 @@
 schema = 1
-ignore = ["**/tests/**", "**/tests.rs", "**/Cargo.toml", "Cargo.lock", "saboteur.toml", "**/*.md"]
+# Cargo.toml can hold entry points, features and dependencies. A change there is not tested.
+ignore = ["**/tests/**", "**/tests.rs", "**/Cargo.toml", "Cargo.lock", "saboteur.toml", ".gitignore", "**/*.md"]
 
 [generator]
-command = ["/usr/local/bin/saboteur-claude"]
+command = ["/usr/bin/env", "saboteur-claude"]
 pass_env = ["HOME", "PATH"]
 
 [[target]]
@@ -10,12 +11,18 @@ name = "rust"
 # Skips `#[cfg(test)]` code and edits that only touch comments, and fills {package}, {cargo_target} and {module}.
 language = "rust"
 include = ["src/**/*.rs", "crates/*/src/**/*.rs"]
-check = ["cargo", "check", "--quiet", "-p", "{package}", "{cargo_target}"]
-# A compiler error with a code comes from the mutant. A linker or network error does not, and blocks the run.
-check_rejects = 'error\[E\d+\]'
-# Fast tests first. The wide command runs only when the fast one does not notice the mutant.
+# Only for `saboteur advise`. Tests inside a changed source file are shown too.
+tests = ["tests/**/*.rs", "crates/*/tests/**/*.rs"]
+# Tests need no debug information, and the build is faster without it.
+env = { CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_TEST_DEBUG = "0" }
+# The same build as in both test commands, so each mutant is built once.
+check = ["cargo", "nextest", "run", "--workspace", "--no-run"]
+# A compiler error that points at a line of code comes from the mutant. A linker or network error does not, and blocks
+# the run. `^` matters: without it, a warning that mentions `std::error::Error` could hide a linker error.
+check_rejects = '(?m)^(\x1b\[[0-9;]*m)*error(\[E\d+\])?[^\n]*\n[^\n]*--> [^\n]*\.rs:\d'
+# Fast tests first. The full suite runs only when they do not notice the mutant.
 test = [
-  ["cargo", "nextest", "run", "-p", "{package}", "{cargo_target}", "-E", "test(/^{module}::/)"],
+  ["cargo", "nextest", "run", "--workspace", "-E", "test(/^{module}::/)"],
   ["cargo", "nextest", "run", "--workspace"],
 ]
 evidence = { format = "exit-code", killed = [100], no_tests = [4] }

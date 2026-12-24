@@ -1,0 +1,52 @@
+# Performance
+
+Most of a run is your own build and tests. In `check`, the command that catches a mutant runs a second time, so that one flaky failure does not count as a kill. Saboteur itself takes next to nothing. These are the ways to make it faster, best first.
+
+## Run fewer and faster tests
+
+`test` is a list, and it stops at the first command that fails. Put a fast command for the changed module first and the full suite last, as in [`examples/rust.toml`](../examples/rust.toml). A fast command also makes the second run of each kill cheap.
+
+Two runs are skipped when they cannot change the result. Once a mutant has survived, one failure is enough for the others. And `check` leaves out the last run of the clean tests, because the run fails anyway. `advise` never repeats a kill, and it always does the last clean run.
+
+## Build less in Rust
+
+Tests do not need debug information. This line in the target skips it:
+
+```toml
+env = { CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_TEST_DEBUG = "0" }
+```
+
+On a change in ripgrep, 12 mutants took 45 s in place of 51 s, and the build folder shrank from 721 MB to 407 MB.
+
+Use one build for everything. In [`examples/rust.toml`](../examples/rust.toml), `check` and both test commands build the whole workspace with the same options, so Cargo builds each mutant once.
+
+This has a price in a workspace. All crates that depend on the change are rebuilt for each mutant, also when the fast tests of the changed crate catch it. And features are unified across the workspace, so a crate can be tested with features that it does not enable itself. For a very large workspace, or for crates that need their own features, use `-p {package}` in place of `--workspace` in `check` and in all test commands. Then the tests of other crates do not run, and a bug that only they notice counts as a survivor.
+
+## Keep the cache
+
+The private clone and its build stay in the cache folder, and only the first run is cold. In CI, keep the folder of `--cache-dir` between jobs.
+
+## Test several mutants at once
+
+`--jobs 2` tests two mutants at the same time. The default is 1, for two reasons.
+
+**It can give a wrong result.** Tests that share a port, a database or a fixed folder can break each other, and the failure looks like a caught bug. Saboteur lowers the risk:
+
+- Each job has its own clone and its own `TMPDIR`. With `language = "rust"` it also has its own build folder.
+- The clean tests run in all clones at the same time before the first mutant, and again after the last caught one, unless `check` found a survivor. A failure is `BLOCKED`.
+
+This finds most conflicts, but it cannot prove that there are none. Keep one job in the run that decides about a merge, unless you know that your tests can run side by side.
+
+**It is often not faster.** Every parallel run adds up to two clean test runs and one more build for each job. Cargo and most test runners already use all cores. Warm runs on 4 cores:
+
+| Project | Mutants tested | 1 job | 2 jobs | 4 jobs |
+| --- | --- | --- | --- | --- |
+| more-itertools, Python, tests on one core | 8 | 44 s | 39 s | 34 s |
+| ripgrep, Rust, tests on all cores | 22 | 80 s | 70 s | not run |
+| itertools, Rust, tests on all cores | 10 | 59 s | 69 s | not run |
+
+The very first run was no faster with two jobs in any of the three, because every clone has to be built. More jobs help when the tests use one core, when there are many mutants, or when the machine has more cores. Each measurement is one run from before kills were tested twice, and the Python mutants were made by a script and not by an LLM.
+
+## What needs no setting
+
+Calls to the LLM run up to four at a time when a change needs more than one. The clones for other jobs are built while the LLM writes.
