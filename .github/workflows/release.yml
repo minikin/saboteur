@@ -51,6 +51,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with: { merge-multiple: true }
+      - name: All four archives must be here
+        run: |
+          set -- saboteur-*.tar.gz
+          test $# -eq 4
       - run: sha256sum saboteur-*.tar.gz > SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" saboteur-*.tar.gz SHA256SUMS --verify-tag --generate-notes
         env:
