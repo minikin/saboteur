@@ -1238,20 +1238,41 @@ fn parallel_mutants_really_run_at_the_same_time() {
     );
 }
 
+/// A script that fails when two copies of it run at the same time. Copies only count each other, because `mkdir` of
+/// Ubuntu 26.04 can succeed in both.
+fn clash(lab: &Lab) -> String {
+    let script = "cd {dir}/clash\n: > copies/$$\necho >> runs\n\
+        tries=1; [ $(wc -l < runs) -gt $(cat alone) ] && tries=600\n\
+        while [ $tries -gt 0 ]; do\n\
+        [ $(ls copies | wc -l) -ge 2 ] && { echo syntax error; exit 1; }\n\
+        sleep 0.1; tries=$((tries - 1))\ndone\nrm copies/$$\n";
+    let path = lab.path("clash.sh");
+    let dir = lab.dir.path().display().to_string();
+    fs::write(&path, script.replace("{dir}", &dir)).unwrap();
+    path.display().to_string()
+}
+
+/// Start to count again. The first copies run alone, and each later one waits up to a minute for its neighbour. A number
+/// that is too low only costs time, but one that is too high lets two copies miss each other.
+fn first_alone(
+    lab: &Lab,
+    copies: usize,
+) {
+    let dir = lab.path("clash");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("copies")).unwrap();
+    fs::write(dir.join("alone"), copies.to_string()).unwrap();
+}
+
 #[test]
 fn tests_that_break_each_other_never_pass() {
     let lab = Lab::new();
-    let shared = lab.path("shared");
     // Any second copy fails, on clean code and on mutants alike.
-    use_test(
-        &lab,
-        &format!(
-            "mkdir {0} || exit 1\nsleep 0.5\nrmdir {0}\nexit 0\n",
-            shared.display()
-        ),
-    );
+    use_test(&lab, &format!("sh {}\n", clash(&lab)));
+    first_alone(&lab, 1000);
     assert_eq!(with_jobs(&lab, "check", "1").0, 1);
     for name in ["check", "baseline"] {
+        first_alone(&lab, 1);
         let (code, report) = with_jobs(&lab, name, "2");
         assert_eq!(
             (code, &report["failure"]["stage"]),
@@ -1259,7 +1280,6 @@ fn tests_that_break_each_other_never_pass() {
             "{report:#}"
         );
         assert!(report["reason"].as_str().unwrap().contains("--jobs 1"));
-        let _ = fs::remove_dir(&shared);
     }
 }
 
@@ -1774,11 +1794,9 @@ fn an_executable_test_file_is_shown_too() {
 #[test]
 fn checks_that_break_each_other_block_a_parallel_run() {
     let lab = Lab::new();
-    let shared = lab.path("shared");
-    let check = format!(
-        "check = [\"sh\", \"-c\", \"mkdir {0} || {{ echo syntax error; exit 1; }}; sleep 0.5; rmdir {0}\"]",
-        shared.display()
-    );
+    let check = format!("check = [\"sh\", {:?}]", clash(&lab));
+    // Each clone runs the check once by itself, the second one while the generator works.
+    first_alone(&lab, 2);
     let config = lab.config_with("check = [\"sh\", \"-n\", \"{file}\"]", &check);
     let mut command = lab.command("check");
     command.args(["--jobs", "2", "--config"]).arg(&config);
@@ -1840,15 +1858,16 @@ fn every_file_with_a_kill_is_tested_again_after_the_run() {
 #[test]
 fn every_file_is_proved_side_by_side() {
     let lab = Lab::new();
-    let shared = lab.path("shared");
     // Only the tests of the second file break each other.
     let test = format!(
         "[ $1 = src/z.sh ] || {{ grep -q -e '-lt 3' src/limit.sh; exit; }}\n\
-         mkdir {0} || exit 1\nsleep 0.5\nrmdir {0}\n. ./src/z.sh\n",
-        shared.display()
+         sh {0} || exit 1\n. ./src/z.sh\n",
+        clash(&lab)
     );
     let config = two_files(&lab, &test);
-    for name in ["check", "baseline"] {
+    // `check` tests only the first file before the clones run side by side, `baseline` tests both.
+    for (name, alone) in [("check", 0), ("baseline", 1)] {
+        first_alone(&lab, alone);
         let mut command = lab.command(name);
         command.args(["--jobs", "2", "--config"]).arg(&config);
         let (code, report) = lab.finish(command);
@@ -1857,7 +1876,6 @@ fn every_file_is_proved_side_by_side() {
             (4, &json!("baseline"), &json!([])),
             "{name}: {report:#}"
         );
-        let _ = fs::remove_dir(&shared);
     }
 }
 
