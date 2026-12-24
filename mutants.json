@@ -1,44 +1,44 @@
 {
   "schema": 1,
   "kind": "check",
-  "generator": "claude-sonnet",
+  "generator": "claude-sonnet-5-6",
   "files": {
     "src/repo.rs": {
-      "key": "8578a8fee4b29df5a4465bb035bffad1cb717c0de575149518b9a87c00b15da8",
+      "key": "03dfb7d8147c56a9646a1e52a9fb87138144f6618204f976a23ccbc4618474f1",
       "mutants": [
         {
           "file": "src/repo.rs",
           "search": "if meanings.iter().all(|(_, other)| *other == named) {",
           "replace": "if meanings.iter().any(|(_, other)| *other == named) {",
-          "rationale": "An ambiguous name is accepted as soon as any one meaning matches.",
+          "rationale": "An ambiguous name is accepted as long as one of its meanings matches the commit git chose.",
           "open": false
         },
         {
           "file": "src/repo.rs",
-          "search": "return if exists { Ok(commit) } else { Err(unknown()) };",
-          "replace": "return if exists || !commit.is_empty() { Ok(commit) } else { Err(unknown()) };",
-          "rationale": "The existence check for full ref names is bypassed, so a tag named like a branch ref is accepted.",
+          "search": "let name = rev.split(['~', '^', ':']).next().unwrap_or_default();",
+          "replace": "let name = rev.split(['~', ':']).next().unwrap_or_default();",
+          "rationale": "An expression such as `main^` keeps the caret in the name, so the ambiguity of `main` is no longer detected.",
+          "open": false
+        },
+        {
+          "file": "src/repo.rs",
+          "search": "Ok(found.filter(|full| names.contains(full)).collect())",
+          "replace": "Ok(found.filter(|full| !full.is_empty()).collect())",
+          "rationale": "Refs that only lie below a pattern are counted as existing names.",
           "open": false
         },
         {
           "file": "src/repo.rs",
           "search": "let hash = name.rsplit(\"-g\").next().unwrap_or_default();",
           "replace": "let hash = name.split(\"-g\").next().unwrap_or_default();",
-          "rationale": "The hash part of a git describe name is no longer extracted, so the tag part is looked up instead.",
+          "rationale": "For a `git describe` name the tag part is disambiguated instead of the trailing hash.",
           "open": false
         },
         {
           "file": "src/repo.rs",
-          "search": "Ok(found.filter(|full| names.contains(full)).collect())",
-          "replace": "Ok(found.filter(|full| names.iter().any(|name| full.starts_with(name.as_str()))).collect())",
-          "rationale": "Refs below a requested name are wrongly treated as that name.",
-          "open": false
-        },
-        {
-          "file": "src/repo.rs",
-          "search": "[Some(found), None] | [None, Some(found)] => return Ok(found),",
-          "replace": "[Some(found), _] | [None, Some(found)] => return Ok(found),",
-          "rationale": "When both main and master exist, the first is silently guessed instead of reporting an error.",
+          "search": "return if exists { Ok(commit) } else { Err(unknown()) };",
+          "replace": "return if exists || !commit.is_empty() { Ok(commit) } else { Err(unknown()) };",
+          "rationale": "A full ref name that does not exist is accepted when git resolved it to something else, such as a tag with that name.",
           "open": false
         }
       ]

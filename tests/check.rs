@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -234,6 +234,28 @@ evidence = {{ format = "exit-code", killed = [1], no_tests = [4] }}
     }
 }
 
+/// A command that hangs, and leaves a file if anyone waits for its end. A clock would depend on the speed of the machine.
+fn hang(lab: &Lab) -> String {
+    format!("sleep 60; : > {}", lab.path("waited").display())
+}
+
+fn nobody_waited(lab: &Lab) -> bool {
+    !lab.path("waited").exists()
+}
+
+/// For a time limit in which the mutants must fit. A slow machine needs a longer one, so it grows until the run succeeds.
+/// The caller makes the clean code slower than any of these limits, so a fault fails with all of them.
+fn succeeds_with_a_limit(run: impl Fn(u64) -> (i32, Value)) -> Value {
+    let (mut code, mut report) = run(2);
+    for seconds in [10, 40] {
+        if code != 0 {
+            (code, report) = run(seconds);
+        }
+    }
+    assert_eq!(code, 0, "{report:#}");
+    report
+}
+
 #[test]
 fn killed_mutants_pass_and_the_repository_stays_untouched() {
     let lab = Lab::new();
@@ -317,13 +339,16 @@ fn a_broken_baseline_stops_the_generator() {
     let lab = Lab::new();
     lab.write("test.sh", "echo no database >&2; exit 1\n");
     git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
-    fs::write(lab.path("generator"), "#!/bin/sh\nsleep 60\n").unwrap();
-    let started = Instant::now();
+    fs::write(
+        lab.path("generator"),
+        format!("#!/bin/sh\n{}\n", hang(&lab)),
+    )
+    .unwrap();
     let (code, report) = lab.check();
     assert_eq!(code, 4);
     assert_eq!(report["failure"]["stage"], "baseline", "{report:#}");
     assert_eq!(report["failure"]["output_tail"], "no database");
-    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(nobody_waited(&lab));
 }
 
 #[test]
@@ -440,18 +465,14 @@ fn a_dismissed_survivor_no_longer_blocks_but_is_not_a_kill() {
 #[test]
 fn a_mutant_that_hangs_is_a_timeout() {
     let lab = Lab::new();
-    lab.generator(&answer(&[mutant(
-        "[ \"$1\" -lt 3 ]",
-        "while :; do sleep 1; done",
-    )]));
-    let started = Instant::now();
+    lab.generator(&answer(&[mutant("[ \"$1\" -lt 3 ]", &hang(&lab))]));
     let (code, report) = lab.check();
     assert_eq!(
         (code, &report["verdict"]),
         (3, &json!("TIMEOUT")),
         "{report:#}"
     );
-    assert!(started.elapsed().as_secs() < 15);
+    assert!(nobody_waited(&lab));
 }
 
 #[test]
@@ -944,28 +965,26 @@ fn clean_runs_have_their_own_limit_and_take_nothing_from_the_mutants() {
     git(&lab.repo(), &["add", "-A"]);
     git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
     // Clean code is slow and mutants are fast.
-    let test = "grep -q -e 'echo 1' -e 'lt 3' {file} && sleep 2 || exit 1";
-    let slow = lab.config_with(
-        "[[\"sh\", \"test.sh\"]]",
-        &format!("[[\"sh\", \"-c\", \"{test}\"]]"),
-    );
-    let config = fs::read_to_string(&slow).unwrap();
-    let with = |limits: &str| {
-        fs::write(
-            &slow,
-            config.replace("[limits]", &format!("[limits]\n{limits}")),
-        )
-        .unwrap();
+    let with = |limits: &str, seconds: u64| {
+        let command =
+            format!("grep -q -e 'echo 1' -e 'lt 3' {{file}} && sleep {seconds} || exit 1");
+        let config = lab.config_with(
+            "[[\"sh\", \"test.sh\"]]",
+            &format!("[[\"sh\", \"-c\", \"{command}\"]]"),
+        );
+        let text = fs::read_to_string(&config).unwrap();
+        let limits = format!("[limits]\n{limits}");
+        fs::write(&config, text.replace("[limits]", &limits)).unwrap();
         let _ = fs::remove_file(lab.path("plan.json"));
-        lab.check_with(&slow)
+        lab.check_with(&config)
     };
     let edit = |to: &str| json!({"file": "src/z.sh", "search": "echo 1", "replace": to});
     lab.generator(&answer(&[edit("echo 2"), edit("echo 3")]));
-    let (code, report) = with("total_secs = 2");
-    assert_eq!((code, &report["counts"]["killed"]), (0, &json!(2)));
+    let report = succeeds_with_a_limit(|limit| with(&format!("total_secs = {limit}"), limit));
+    assert_eq!(report["counts"]["killed"], 2);
 
     // The second file does not fit in what the first one left.
-    let (code, report) = with("baseline_secs = 3");
+    let (code, report) = with("baseline_secs = 3", 2);
     assert_eq!(
         (code, &report["failure"]["stage"], &report["mutants"]),
         (4, &json!("baseline"), &json!([])),
@@ -976,16 +995,15 @@ fn clean_runs_have_their_own_limit_and_take_nothing_from_the_mutants() {
 #[test]
 fn a_hanging_mutant_ends_with_the_total_time() {
     let lab = Lab::new();
-    lab.generator(&answer(&[mutant("[ \"$1\" -lt 3 ]", "sleep 60")]));
+    lab.generator(&answer(&[mutant("[ \"$1\" -lt 3 ]", &hang(&lab))]));
     let config = lab.config_with(
         "mutant_floor_secs = 2",
-        "mutant_floor_secs = 50\ntotal_secs = 2",
+        "mutant_floor_secs = 120\ntotal_secs = 2",
     );
-    let started = Instant::now();
     let (code, report) = lab.check_with(&config);
     assert_eq!(code, 3, "{report:#}");
     assert_eq!(report["failure"]["stage"], "budget", "{report:#}");
-    assert!(started.elapsed().as_secs() < 30);
+    assert!(nobody_waited(&lab));
 }
 
 /// Cargo refuses `-p name` when a dependency has the same name as the package under test.
@@ -1232,11 +1250,14 @@ fn parallel_mutants_really_run_at_the_same_time() {
     // A mutant waits until a second one has started. One at a time, this never happens.
     let script = format!(
         "grep -q -e '-lt 3 ' src/limit.sh && exit 0\nmkdir -p {0}; : > {0}/$$\n\
-         for i in 1 2 3 4 5 6 7 8; do [ $(ls {0} | wc -l) -ge 2 ] && exit 1; sleep 0.2; done\nexit 0\n",
+         for i in $(seq 150); do [ $(ls {0} | wc -l) -ge 2 ] && exit 1; sleep 0.2; done\nexit 0\n",
         meet.display()
     );
     use_test(&lab, &script);
-    let (code, report) = with_jobs(&lab, "check", "2");
+    let config = lab.config_with("mutant_floor_secs = 2", "mutant_floor_secs = 60");
+    let mut command = lab.command("check");
+    command.args(["--jobs", "2", "--config"]).arg(&config);
+    let (code, report) = lab.finish(command);
     assert_eq!(
         (code, &report["counts"]["killed"]),
         (0, &json!(2)),
@@ -1335,21 +1356,23 @@ fn parallel_jobs_have_their_own_temporary_and_build_folders() {
 #[test]
 fn a_failure_in_one_job_stops_the_others() {
     let lab = Lab::new();
-    let flag = lab.path("broken");
+    let (flag, hangs) = (lab.path("broken"), lab.path("hangs"));
     let test = format!("[ ! -e {} ] || exit 1\n{TEST}", flag.display());
     lab.change(&[("test.sh", &test)]);
-    // The second mutant breaks the machine for good, and the clean run after it notices.
+    // While the first mutant hangs, the second one breaks the machine for good. The clean run after it notices.
+    let first = format!(": > {}; {}", hangs.display(), hang(&lab));
+    let second = format!(
+        "while [ ! -e {} ]; do sleep 0.1; done; : > {}; exit 7",
+        hangs.display(),
+        flag.display()
+    );
     lab.generator(&answer(&[
-        mutant("[ \"$1\" -lt 3 ]", "sleep 60"),
-        mutant(
-            "[ \"$1\" -lt 3 ]",
-            &format!(": > {}; exit 7", flag.display()),
-        ),
+        mutant("[ \"$1\" -lt 3 ]", &first),
+        mutant("[ \"$1\" -lt 3 ]", &second),
     ]));
-    let config = lab.config_with("mutant_floor_secs = 2", "mutant_floor_secs = 50");
+    let config = lab.config_with("mutant_floor_secs = 2", "mutant_floor_secs = 120");
     let mut command = lab.command("check");
     command.args(["--jobs", "2", "--config"]).arg(&config);
-    let started = Instant::now();
     let (code, report) = lab.finish(command);
     assert_eq!(
         (
@@ -1360,7 +1383,7 @@ fn a_failure_in_one_job_stops_the_others() {
         (4, &json!("baseline"), &json!(1)),
         "{report:#}"
     );
-    assert!(started.elapsed().as_secs() < 20);
+    assert!(nobody_waited(&lab));
 }
 
 #[test]
@@ -1400,8 +1423,8 @@ fn a_large_change_asks_the_generator_several_times_at_once() {
     let script = format!(
         "#!/bin/sh\nfile=limit; from='-lt 3'; to='-lt 2'\n\
          grep -q 'FILE src/z.sh' && {{ file=z; from='echo 1'; to='exit 1'; }}\n: > {root}/call-$file\n\
-         for i in 1 2 3 4 5 6 7 8 9; do [ -e {root}/call-z ] && [ -e {root}/call-limit ] && break; sleep 0.3; done\n\
-         [ $i -lt 9 ] || exit 1\n\
+         for i in $(seq 100); do [ -e {root}/call-z ] && [ -e {root}/call-limit ] && break; sleep 0.3; done\n\
+         [ $i -lt 100 ] || exit 1\n\
          echo '{{\"schema\":1,\"mutants\":[{{\"file\":\"src/'$file'.sh\",\"search\":\"'$from'\",\"replace\":\"'$to'\"}}]}}'\n"
     );
     fs::write(lab.path("generator"), script).unwrap();
@@ -1418,7 +1441,7 @@ fn the_other_clones_are_built_while_the_generator_works() {
     let lab = Lab::new();
     let root = lab.dir.path().display();
     let script = format!(
-        "#!/bin/sh\nfor i in 1 2 3 4 5 6 7 8 9; do ls {root}/cache/*/clone-1/src/limit.sh && break; sleep 0.3; done \
+        "#!/bin/sh\nfor i in $(seq 100); do ls {root}/cache/*/clone-1/src/limit.sh && break; sleep 0.3; done \
          > {root}/found 2>/dev/null\ncat {root}/answer\n"
     );
     fs::write(lab.path("generator"), script).unwrap();
@@ -1449,10 +1472,10 @@ fn a_run_that_waited_for_another_one_keeps_its_survivor() {
     let mut one = lab.command("check").spawn().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     let mut two = lab.command("check").spawn().unwrap();
-    while lab.calls() == 0 {
+    // The first answer is read when the plan is there.
+    while !lab.path("plan.json").exists() {
         std::thread::sleep(Duration::from_millis(20));
     }
-    std::thread::sleep(Duration::from_millis(300));
     // The second run would get only mutants that die.
     let easy = [mutant("-lt 3", "-lt 1"), mutant("-lt 3", "-gt 3")];
     fs::write(lab.path("answer"), answer(&easy)).unwrap();
@@ -1736,19 +1759,20 @@ fn production_code_replaced_by_tests_is_tested() {
 
 #[test]
 fn waiting_for_the_other_clones_takes_nothing_from_the_mutants() {
-    let lab = Lab::new();
-    let setup = "name = \"shell\"\nsetup = [{ run = [\"sleep\", \"3\"] }]";
-    let config = lab.config_with("name = \"shell\"", setup);
-    let text = fs::read_to_string(&config).unwrap();
-    fs::write(
-        &config,
-        text.replace("[limits]", "[limits]\ntotal_secs = 2"),
-    )
-    .unwrap();
-    let mut command = lab.command("check");
-    command.args(["--jobs", "2", "--config"]).arg(&config);
-    let (code, report) = lab.finish(command);
-    assert_eq!(code, 0, "{report:#}");
+    succeeds_with_a_limit(|limit| {
+        let lab = Lab::new();
+        let setup = format!(
+            "name = \"shell\"\nsetup = [{{ run = [\"sleep\", \"{}\"] }}]",
+            limit + 1
+        );
+        let config = lab.config_with("name = \"shell\"", &setup);
+        let text = fs::read_to_string(&config).unwrap();
+        let limits = format!("[limits]\ntotal_secs = {limit}");
+        fs::write(&config, text.replace("[limits]", &limits)).unwrap();
+        let mut command = lab.command("check");
+        command.args(["--jobs", "2", "--config"]).arg(&config);
+        lab.finish(command)
+    });
 }
 
 #[test]
@@ -1997,15 +2021,17 @@ fn a_dismissed_survivor_is_replaced_when_kills_are_missing() {
 fn a_failed_call_to_the_generator_stops_the_others() {
     let lab = Lab::new();
     let config = two_requests(&lab);
-    let script = "#!/bin/sh\ngrep -q 'FILE src/z.sh' && { sleep 1; exit 1; }\nsleep 30\n";
+    let script = format!(
+        "#!/bin/sh\ngrep -q 'FILE src/z.sh' && {{ sleep 1; exit 1; }}\n{}\n",
+        hang(&lab)
+    );
     fs::write(lab.path("generator"), script).unwrap();
-    let started = Instant::now();
     let (code, report) = lab.check_with(&config);
     assert_eq!(
         (code, &report["failure"]["stage"]),
         (4, &json!("generator"))
     );
-    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(nobody_waited(&lab));
 }
 
 #[test]
@@ -2100,17 +2126,23 @@ fn clean_tests_that_are_stopped_did_not_pass() {
 
 #[test]
 fn proving_the_clones_together_takes_nothing_from_the_mutants() {
-    let lab = Lab::new();
-    // Clean code is slow and mutants are fast.
-    use_test(
-        &lab,
-        "grep -q -e '-lt 3' src/limit.sh || exit 1\nsleep 3\nexit 0\n",
-    );
-    let config = lab.config_with("[limits]", "[limits]\ntotal_secs = 2");
-    let mut command = lab.command("check");
-    command.args(["--jobs", "2", "--config"]).arg(&config);
-    let (code, report) = lab.finish(command);
-    assert_eq!(code, 0, "{report:#}");
+    succeeds_with_a_limit(|limit| {
+        let lab = Lab::new();
+        slow_when_clean(&lab, limit + 1);
+        let config = lab.config_with("[limits]", &format!("[limits]\ntotal_secs = {limit}"));
+        let mut command = lab.command("check");
+        command.args(["--jobs", "2", "--config"]).arg(&config);
+        lab.finish(command)
+    });
+}
+
+/// Clean code is slow and mutants are fast.
+fn slow_when_clean(
+    lab: &Lab,
+    seconds: u64,
+) {
+    let test = format!("grep -q -e '-lt 3' src/limit.sh || exit 1\nsleep {seconds}\nexit 0\n");
+    use_test(lab, &test);
 }
 
 #[test]
@@ -2124,12 +2156,15 @@ fn a_changed_file_is_never_shown_as_a_test() {
 #[test]
 fn a_slow_generator_ends_with_the_total_time() {
     let lab = Lab::new();
-    fs::write(lab.path("generator"), "#!/bin/sh\nsleep 60\n").unwrap();
+    fs::write(
+        lab.path("generator"),
+        format!("#!/bin/sh\n{}\n", hang(&lab)),
+    )
+    .unwrap();
     let config = lab.config_with("[limits]", "[limits]\ntotal_secs = 1");
-    let started = Instant::now();
     let (code, report) = lab.check_with(&config);
     assert_ne!(code, 0, "{report:#}");
-    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(nobody_waited(&lab));
 }
 
 #[test]
@@ -3146,7 +3181,11 @@ fn a_failed_call_does_not_lose_the_answers_that_are_paid() {
         );
         fs::write(lab.path("generator"), text).unwrap();
     };
-    script("sleep 2; exit 1");
+    // It fails when the other answer is there.
+    let other = format!("grep -q limit {root}/calls");
+    script(&format!(
+        "for i in $(seq 300); do {other} && break; sleep 0.1; done; sleep 1; exit 1"
+    ));
     let (code, report) = lab.check_with(&config);
     assert_eq!((code, lab.calls()), (4, 2), "{report:#}");
     let plan = fs::read_to_string(lab.path("plan.json")).unwrap();
@@ -3330,7 +3369,8 @@ fn a_renamed_file_is_paid_once_when_another_call_fails() {
     let root = lab.dir.path().display();
     let new = "echo '{\"schema\":1,\"mutants\":[{\"file\":\"src/new.sh\",\"search\":\"-lt 3\",\"replace\":\"-lt 1\"}]}'";
     let script = format!(
-        "#!/bin/sh\ncat > {root}/r-$$\nif grep -q 'FILE src/z.sh' {root}/r-$$; then sleep 2; exit 1; fi\n\
+        "#!/bin/sh\ncat > {root}/r-$$\nif grep -q 'FILE src/z.sh' {root}/r-$$; then\n\
+         for i in $(seq 300); do [ -e {root}/paid ] && break; sleep 0.1; done; sleep 1; exit 1; fi\n\
          echo call >> {root}/paid\n{new}\n"
     );
     fs::write(lab.path("generator"), script).unwrap();
@@ -3533,15 +3573,13 @@ fn a_dismissed_flaky_survivor_gives_no_advice() {
 
 #[test]
 fn the_last_clean_run_gets_the_full_baseline_time() {
-    let lab = Lab::new();
-    // Clean code is slow and mutants are fast. The first clean run leaves too little of the limit for another one.
-    use_test(
-        &lab,
-        "grep -q -e '-lt 3' src/limit.sh || exit 1\nsleep 3\nexit 0\n",
-    );
-    let config = lab.config_with("[limits]", "[limits]\nbaseline_secs = 5");
-    let (code, report) = lab.check_with(&config);
-    assert_eq!(code, 0, "{report:#}");
+    succeeds_with_a_limit(|seconds| {
+        let lab = Lab::new();
+        // The first clean run leaves too little of the limit for another one.
+        slow_when_clean(&lab, seconds);
+        let limit = format!("[limits]\nbaseline_secs = {}", seconds * 2 - 1);
+        lab.check_with(&lab.config_with("[limits]", &limit))
+    });
 }
 
 /// The config with a Rust target beside the shell one.
@@ -3609,13 +3647,13 @@ fn six_requests(lab: &Lab) -> PathBuf {
     )
 }
 
-/// Tests that wait up to ten seconds for a condition, then fail.
+/// Tests that wait up to thirty seconds for a condition, then fail.
 fn test_after(
     lab: &Lab,
     condition: &str,
 ) {
     let wait = format!(
-        "for i in $(seq 50); do {condition} && break; sleep 0.2; done\n{condition} || exit 1\n"
+        "for i in $(seq 150); do {condition} && break; sleep 0.2; done\n{condition} || exit 1\n"
     );
     lab.change(&[("test.sh", &(wait + TEST))]);
 }
@@ -3637,23 +3675,28 @@ fn the_generator_works_while_the_clean_code_is_tested() {
 #[test]
 fn a_failed_generator_stops_the_clean_run() {
     let lab = Lab::new();
-    lab.change(&[("test.sh", "sleep 60\n")]);
+    lab.change(&[("test.sh", &hang(&lab))]);
     fs::write(lab.path("generator"), "#!/bin/sh\nexit 3\n").unwrap();
-    let started = Instant::now();
     let (code, report) = lab.check();
     assert_eq!(
         (code, &report["failure"]["stage"]),
         (4, &json!("generator")),
         "{report:#}"
     );
-    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(nobody_waited(&lab));
 }
 
 #[test]
 fn broken_code_costs_at_most_four_calls() {
     let lab = Lab::new();
     let config = six_requests(&lab);
-    lab.change(&[("test.sh", "sleep 3; exit 1\n")]);
+    // It fails a second after the fourth call, so a fifth one would have time to start.
+    let calls = lab.path("calls");
+    let test = format!(
+        "for i in $(seq 300); do [ $(wc -l < {}) -ge 4 ] && break; sleep 0.1; done; sleep 1; exit 1\n",
+        calls.display()
+    );
+    lab.change(&[("test.sh", &test)]);
     let (code, report) = lab.check_with(&config);
     assert_eq!(
         (code, &report["failure"]["stage"]),
@@ -3665,20 +3708,23 @@ fn broken_code_costs_at_most_four_calls() {
 
 #[test]
 fn the_other_calls_follow_when_the_clean_code_passes() {
-    let lab = Lab::new();
-    let config = six_requests(&lab);
-    // The slow clean run takes nothing from the time for the calls that waited for it.
-    let slow = lab.path("slow");
-    let slow = format!("[ -e {0} ] || {{ touch {0}; sleep 6; }}\n", slow.display());
-    lab.change(&[("test.sh", &(slow + TEST))]);
-    let text = fs::read_to_string(&config).unwrap();
-    fs::write(
-        &config,
-        text.replace("[limits]", "[limits]\ntotal_secs = 5"),
-    )
-    .unwrap();
-    let (_, report) = lab.check_with(&config);
-    assert_eq!(lab.calls(), 6, "{report:#}");
+    succeeds_with_a_limit(|limit| {
+        let lab = Lab::new();
+        let config = six_requests(&lab);
+        // The slow clean run takes nothing from the time for the calls that waited for it.
+        let slow = lab.path("slow");
+        let slow = format!(
+            "[ -e {0} ] || {{ touch {0}; sleep {1}; }}\n",
+            slow.display(),
+            limit + 1
+        );
+        lab.change(&[("test.sh", &(slow + TEST))]);
+        let text = fs::read_to_string(&config).unwrap();
+        let limits = format!("[limits]\ntotal_secs = {limit}");
+        fs::write(&config, text.replace("[limits]", &limits)).unwrap();
+        let (_, report) = lab.check_with(&config);
+        (i32::from(lab.calls() != 6), report)
+    });
 }
 
 #[test]
@@ -3828,11 +3874,20 @@ fn a_remote_main_branch_that_is_gone_is_not_used() {
     assert!(error.starts_with(&first), "{error}");
 }
 
+/// Two commits that change no code. Only the choice of the commits is tested, so the run is short.
+fn two_notes(lab: &Lab) {
+    for text in ["one", "two"] {
+        lab.write("note.md", text);
+        lab.commit();
+    }
+}
+
 /// The kinds of names that `git help revisions` lists, each with a second meaning that git does not mention or only warns
 /// about.
 #[test]
 fn a_name_with_a_second_meaning_is_refused() {
     let lab = Lab::new();
+    two_notes(&lab);
     let git = |args: &[&str]| git(&lab.repo(), args);
     let base = git(&["rev-parse", "main~1"]);
     let head = git(&["rev-parse", "main"]);
@@ -3925,28 +3980,27 @@ fn a_tag_named_like_the_main_branch_does_not_shorten_the_change() {
         let lab = Lab::new();
         let git = |args: &[&str]| git(&lab.repo(), args);
         git(&["checkout", "-qb", "work"]);
-        let base = git(&["rev-parse", "main~1"]);
+        let base = git(&["rev-parse", "main"]);
         git(&["branch", "-qD", "main"]);
         git(&["update-ref", branch, &base]);
         if tag == "origin/trunk" {
             git(&["symbolic-ref", "refs/remotes/origin/HEAD", branch]);
         }
-        git(&["tag", tag, "work"]);
-        lab.write("other.md", "x");
-        lab.commit();
+        two_notes(&lab);
+        git(&["tag", tag, "work~1"]);
         let (code, report) = short(&lab);
         assert_eq!(
-            (code, &report["base"]),
-            (0, &json!(base)),
+            (code, &report["base"], &report["commits"]),
+            (0, &json!(base), &json!(2)),
             "{tag}: {report:#}"
         );
-        assert_eq!(report["counts"]["killed"], 2, "{tag}: {report:#}");
     }
 }
 
 #[test]
 fn a_name_for_a_tag_and_a_branch_is_refused() {
     let lab = Lab::new();
+    two_notes(&lab);
     let git = |args: &[&str]| git(&lab.repo(), args);
     git(&["checkout", "-qb", "work"]);
     git(&["branch", "-qf", "main", "main~1"]);

@@ -160,7 +160,11 @@ impl Repo {
             let exists = !self.refs(&[name.to_owned()])?.is_empty();
             return if exists { Ok(commit) } else { Err(unknown()) };
         }
-        let named = self.peel(name).map_err(|_| unknown())?;
+        let named = if name == rev {
+            commit.clone()
+        } else {
+            self.peel(name).map_err(|_| unknown())?
+        };
         // Git reads HEAD and a full hash in only one way.
         if ["@", "HEAD", &named].contains(&name) {
             return Ok(commit);
