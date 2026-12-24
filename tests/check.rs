@@ -311,14 +311,17 @@ fn a_survivor_is_replayed_without_a_call_until_a_test_kills_it() {
 }
 
 #[test]
-fn a_broken_baseline_blocks_before_the_generator_is_called() {
+fn a_broken_baseline_stops_the_generator() {
     let lab = Lab::new();
     lab.write("test.sh", "echo no database >&2; exit 1\n");
     git(&lab.repo(), &["commit", "-qa", "--amend", "-m", "c"]);
+    fs::write(lab.path("generator"), "#!/bin/sh\nsleep 60\n").unwrap();
+    let started = Instant::now();
     let (code, report) = lab.check();
-    assert_eq!((code, lab.calls()), (4, 0));
-    assert_eq!(report["failure"]["stage"], "baseline");
+    assert_eq!(code, 4);
+    assert_eq!(report["failure"]["stage"], "baseline", "{report:#}");
     assert_eq!(report["failure"]["output_tail"], "no database");
+    assert!(started.elapsed() < Duration::from_secs(20));
 }
 
 #[test]
@@ -690,6 +693,7 @@ fn a_check_that_fails_for_another_reason_blocks() {
         "{report:#}"
     );
     assert_eq!(report["failure"]["output_tail"], "no space left on device");
+    assert_eq!(report["counts"]["unclear"], 1);
 }
 
 #[test]
@@ -782,7 +786,7 @@ fn a_blocked_run_remembers_its_survivors() {
     let mutants = &plan["files"]["src/limit.sh"]["mutants"];
     assert_eq!(
         (&mutants[0]["open"], &mutants[1]["open"]),
-        (&json!(true), &json!(false))
+        (&json!(true), &json!(true))
     );
 }
 
@@ -1329,9 +1333,16 @@ fn parallel_jobs_have_their_own_temporary_and_build_folders() {
 #[test]
 fn a_failure_in_one_job_stops_the_others() {
     let lab = Lab::new();
+    let flag = lab.path("broken");
+    let test = format!("[ ! -e {} ] || exit 1\n{TEST}", flag.display());
+    lab.change(&[("test.sh", &test)]);
+    // The second mutant breaks the machine for good, and the clean run after it notices.
     lab.generator(&answer(&[
         mutant("[ \"$1\" -lt 3 ]", "sleep 60"),
-        mutant("[ \"$1\" -lt 3 ]", "exit 7"),
+        mutant(
+            "[ \"$1\" -lt 3 ]",
+            &format!(": > {}; exit 7", flag.display()),
+        ),
     ]));
     let config = lab.config_with("mutant_floor_secs = 2", "mutant_floor_secs = 50");
     let mut command = lab.command("check");
@@ -1344,7 +1355,7 @@ fn a_failure_in_one_job_stops_the_others() {
             &report["failure"]["stage"],
             &report["failure"]["exit_code"]
         ),
-        (4, &json!("test"), &json!(7)),
+        (4, &json!("baseline"), &json!(1)),
         "{report:#}"
     );
     assert!(started.elapsed().as_secs() < 20);
@@ -3027,7 +3038,11 @@ fn a_survivor_is_explained_in_the_terminal() {
         json!({"file": "src/limit.sh", "search": "-lt 3", "replace": "-le 3", "rationale": "3 is \u{1b}[31mallowed"}),
     ]));
     let (code, text, error) = output(lab.command("check"));
-    assert_eq!((code, error.as_str()), (1, ""));
+    assert_eq!(code, 1);
+    assert!(
+        error.contains("\nmutant 1 of 1: src/limit.sh:3 survived\n"),
+        "{error}"
+    );
     let report = lab.path("report.json");
     assert_eq!(
         text,
@@ -3061,20 +3076,21 @@ fn a_blocked_run_shows_the_command_and_its_last_lines() {
 }
 
 #[test]
-fn a_run_that_stops_after_a_survivor_says_both() {
+fn a_survivor_and_an_unclear_mutant_are_both_shown() {
     let lab = Lab::new();
     lab.change(&[(
         "test.sh",
         ". ./src/limit.sh\nallow 1 || exit 7\nallow 9 && exit 1\nexit 0\n",
     )]);
     lab.generator(&answer(&[
-        mutant("-lt 3", "-le 3"),
         mutant("-lt 3", "-lt 1"),
+        mutant("-lt 3", "-le 3"),
     ]));
     let (code, text, _) = output(lab.command("check"));
     assert_eq!(code, 1);
     assert!(text.contains("src/limit.sh:3: survived"), "{text}");
-    assert!(text.contains("The run also stopped early: "), "{text}");
+    assert!(text.contains("src/limit.sh:3: no clear result"), "{text}");
+    assert!(text.contains("\nAlso: src/limit.sh:3: "), "{text}");
     assert!(text.contains("exited 7"), "{text}");
 }
 
@@ -3109,16 +3125,11 @@ fn uncommitted_changes_are_named() {
     lab.write("test.sh", "exit 0\n");
     lab.write("new.sh", "exit 0\n");
     let (code, _, error) = output(lab.command("check"));
-    assert_eq!(
-        (code, error.as_str()),
-        (
-            0,
-            "warning: uncommitted changes are not tested: test.sh, new.sh\n"
-        )
-    );
+    let warning = "warning: uncommitted changes are not tested: test.sh, new.sh\n";
+    assert_eq!((code, error.contains(warning)), (0, true), "{error}");
     // They say nothing about another commit.
     git(&lab.repo(), &["checkout", "-qf", "--detach", "main~1"]);
-    assert_eq!(output(lab.command("check")).2, "");
+    assert!(!output(lab.command("check")).2.contains("warning"));
 }
 
 #[test]
@@ -3467,7 +3478,7 @@ fn the_config_in_use_is_not_called_untested() {
     );
     let mut command = lab.command("check");
     command.arg("--config").arg(lab.repo().join("other.toml"));
-    assert_eq!(output(command).2, "");
+    assert!(!output(command).2.contains("warning"));
 }
 
 #[test]
@@ -3583,4 +3594,308 @@ fn the_generator_gets_only_the_variables_it_is_allowed() {
     command.env("PRIVATE", "x");
     let (code, report) = lab.finish(command);
     assert_eq!(code, 0, "{report:#}");
+}
+
+/// Six changed files, each in a request of its own.
+fn six_requests(lab: &Lab) -> PathBuf {
+    let files: Vec<String> = (1..6).map(|n| format!("src/f{n}.sh")).collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "echo 1\n")).collect();
+    lab.change(&files);
+    lab.config_with(
+        "max_generator_calls = 3",
+        "max_generator_calls = 9\nprompt_bytes = 80",
+    )
+}
+
+/// Tests that wait up to ten seconds for a condition, then fail.
+fn test_after(
+    lab: &Lab,
+    condition: &str,
+) {
+    let wait = format!(
+        "for i in $(seq 50); do {condition} && break; sleep 0.2; done\n{condition} || exit 1\n"
+    );
+    lab.change(&[("test.sh", &(wait + TEST))]);
+}
+
+#[test]
+fn the_generator_works_while_the_clean_code_is_tested() {
+    let lab = Lab::new();
+    // The answer is also saved before the clean run ends, because a crash must not lose it.
+    let plan = lab.path("plan.json");
+    test_after(&lab, &format!("grep -qs -e '-le 3' {}", plan.display()));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("PASS")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_failed_generator_stops_the_clean_run() {
+    let lab = Lab::new();
+    lab.change(&[("test.sh", "sleep 60\n")]);
+    fs::write(lab.path("generator"), "#!/bin/sh\nexit 3\n").unwrap();
+    let started = Instant::now();
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("generator")),
+        "{report:#}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn broken_code_costs_at_most_four_calls() {
+    let lab = Lab::new();
+    let config = six_requests(&lab);
+    lab.change(&[("test.sh", "sleep 3; exit 1\n")]);
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+    assert_eq!((lab.calls(), &report["plan"]["calls"]), (4, &json!(4)));
+}
+
+#[test]
+fn the_other_calls_follow_when_the_clean_code_passes() {
+    let lab = Lab::new();
+    let config = six_requests(&lab);
+    // The slow clean run takes nothing from the time for the calls that waited for it.
+    let slow = lab.path("slow");
+    let slow = format!("[ -e {0} ] || {{ touch {0}; sleep 6; }}\n", slow.display());
+    lab.change(&[("test.sh", &(slow + TEST))]);
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace("[limits]", "[limits]\ntotal_secs = 5"),
+    )
+    .unwrap();
+    let (_, report) = lab.check_with(&config);
+    assert_eq!(lab.calls(), 6, "{report:#}");
+}
+
+#[test]
+fn an_unclear_mutant_does_not_hide_the_ones_after_it() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[
+        mutant("[ \"$1\" -lt 3 ]", "exit 7"),
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 2"),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (
+            code,
+            &report["counts"]["unclear"],
+            &report["counts"]["killed"]
+        ),
+        (4, &json!(1), &json!(2)),
+        "{report:#}"
+    );
+    let reason = report["reason"].as_str().unwrap();
+    assert!(reason.starts_with("src/limit.sh:3: "), "{reason}");
+    assert_eq!(report["mutants"][0]["status"], "unclear");
+    assert_eq!(report["mutants"][0]["unclear"]["exit_code"], 7);
+    assert_eq!(
+        report["next"]["open_mutants"],
+        json!([report["mutants"][0]["id"]])
+    );
+    assert_eq!(report["kills_confirmed"], false);
+
+    // It stays open, also when the exit code is explained later and the mutant survives.
+    let plan: Value = serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+    assert_eq!(plan["files"]["src/limit.sh"]["mutants"][0]["open"], true);
+
+    let (code, report) = lab.dismiss(&report["mutants"][0]["id"]);
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("PASS")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn clean_code_is_tested_again_after_an_unclear_mutant() {
+    let lab = Lab::new();
+    let flag = lab.path("broken");
+    let test = format!("[ ! -e {} ] || exit 1\n{TEST}", flag.display());
+    lab.change(&[("test.sh", &test)]);
+    lab.generator(&answer(&[
+        mutant(
+            "[ \"$1\" -lt 3 ]",
+            &format!(": > {}; exit 7", flag.display()),
+        ),
+        mutant("-lt 3", "-le 3"),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (
+            code,
+            &report["failure"]["stage"],
+            &report["counts"]["killed"]
+        ),
+        (4, &json!("baseline"), &json!(0)),
+        "{report:#}"
+    );
+}
+
+/// A run without `--base` and `--head`.
+fn short(lab: &Lab) -> (i32, Value) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+    command.current_dir(lab.repo()).args(["check", "--plan"]);
+    command.arg(lab.path("plan.json"));
+    command.arg("--out").arg(lab.path("report.json"));
+    command.arg("--cache-dir").arg(lab.path("cache"));
+    lab.finish(command)
+}
+
+#[test]
+fn a_run_without_commits_tests_the_branch() {
+    let lab = Lab::new();
+    let git = |args: &[&str]| git(&lab.repo(), args);
+    git(&["checkout", "-qb", "work"]);
+    git(&["branch", "-qf", "main", "main~1"]);
+    let base = git(&["rev-parse", "main"]);
+    // Main has moved on. Its new commit is not part of the change.
+    git(&["checkout", "-q", "main"]);
+    lab.write("other.md", "x");
+    lab.commit();
+    git(&["checkout", "-q", "work"]);
+    let (code, report) = short(&lab);
+    assert_eq!((code, &report["base"]), (0, &json!(base)), "{report:#}");
+    assert_eq!(report["head"], git(&["rev-parse", "work"]));
+
+    // What the remote calls its main branch wins over a local name.
+    git(&["update-ref", "refs/remotes/origin/trunk", &base]);
+    git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/trunk",
+    ]);
+    git(&["branch", "-qf", "main", "work"]);
+    assert_eq!(short(&lab).1["base"], json!(base));
+}
+
+#[test]
+fn a_main_branch_is_never_guessed() {
+    let lab = Lab::new();
+    let git = |args: &[&str]| git(&lab.repo(), args);
+    git(&["checkout", "-qb", "work"]);
+    git(&["branch", "-q", "master"]);
+    let (code, message) = short(&lab);
+    assert_eq!(code, 2);
+    let message = message.as_str().unwrap().to_owned();
+    assert!(message.contains("main and master both exist"), "{message}");
+
+    git(&["branch", "-qD", "main", "master"]);
+    let (code, message) = short(&lab);
+    assert_eq!(code, 2);
+    let message = message.as_str().unwrap().to_owned();
+    assert!(message.contains("no main branch found"), "{message}");
+
+    git(&["checkout", "-q", "--orphan", "main"]);
+    git(&["commit", "-qm", "c"]);
+    git(&["checkout", "-q", "work"]);
+    let (code, message) = short(&lab);
+    assert_eq!(code, 2);
+    let message = message.as_str().unwrap().to_owned();
+    assert!(message.contains("have no common commit"), "{message}");
+}
+
+#[test]
+fn the_report_says_what_to_run_next() {
+    let lab = Lab::new();
+    lab.change(&[("test.sh", WEAK)]);
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-gt 3"),
+    ]));
+    let config = fs::read(lab.repo().join("saboteur.toml")).unwrap();
+    fs::write(lab.path("config.toml"), config).unwrap();
+    fs::write(lab.path("d.json"), r#"{"schema": 1, "dismissals": {}}"#).unwrap();
+    let mut first = lab.command("check");
+    first.arg("--config").arg(lab.path("config.toml"));
+    first.arg("--dismissals").arg(lab.path("d.json"));
+    let (code, report) = lab.finish(first);
+    let next = &report["next"];
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(next["open_mutants"], json!([report["mutants"][0]["id"]]));
+    assert!(next["action"].as_str().unwrap().starts_with("write a test"));
+
+    // The command works as it is once the test is committed, and still covers the whole change.
+    lab.write("test.sh", TEST);
+    lab.commit();
+    let command: Vec<&str> = next["command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    assert_eq!(command[..2], ["saboteur", "check"]);
+    assert!(command.contains(&"--dismissals"), "{command:?}");
+    let mut again = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+    again.args(&command[1..]);
+    let (code, second) = lab.finish(again);
+    assert_eq!((code, &second["base"]), (0, &report["base"]), "{second:#}");
+    assert_eq!(
+        (second["counts"]["killed"].clone(), lab.calls()),
+        (json!(2), 1)
+    );
+    assert_eq!(second.get("next"), None);
+}
+
+#[test]
+fn a_hash_as_head_is_not_repeated_in_the_next_command() {
+    let lab = Lab::new();
+    lab.change(&[("test.sh", "exit 1\n")]);
+    let head = git(&lab.repo(), &["rev-parse", "--short", "main"]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_saboteur"));
+    command.args([
+        "baseline", "--jobs", "2", "--base", "main~1", "--head", &head,
+    ]);
+    command.arg("--repo").arg(lab.repo());
+    command.arg("--out").arg(lab.path("report.json"));
+    command.arg("--cache-dir").arg(lab.path("cache"));
+    let (code, report) = lab.finish(command);
+    assert_eq!(code, 4, "{report:#}");
+    let command = report["next"]["command"].to_string();
+    assert!(
+        command.starts_with("[\"saboteur\",\"baseline\""),
+        "{command}"
+    );
+    assert!(command.contains("\"--head\",\"HEAD\""), "{command}");
+    assert!(command.contains("\"--jobs\",\"2\""), "{command}");
+}
+
+#[test]
+fn a_junit_report_names_the_failed_test() {
+    let lab = Lab::new();
+    use_test(
+        &lab,
+        &format!(
+            "{}\necho '<testsuite><testcase classname=\"limit\" name=\"three\"><failure/></testcase></testsuite>' > $1\n             allow 2 || exit 1\nallow 3 && exit 1\nexit 0\n",
+            TEST.lines().next().unwrap()
+        ),
+    );
+    let config = lab.config_with("\"test.sh\"]]", "\"test.sh\", \"{report}\"]]");
+    let mut command = lab.command("check");
+    command.arg("--config").arg(&config);
+    let (code, _, error) = output(command);
+    // The clean run writes the same report. Only the exit code decides.
+    assert_eq!(code, 0, "{error}");
+    assert!(
+        error.contains("src/limit.sh:3 killed by limit::three\n"),
+        "{error}"
+    );
+    let report: Value =
+        serde_json::from_slice(&fs::read(lab.path("report.json")).unwrap()).unwrap();
+    assert_eq!(
+        report["mutants"][0]["failed_tests"],
+        json!(["limit::three"])
+    );
 }

@@ -40,6 +40,6 @@ Leave out `check` only when your test runner has its own exit code for code that
 
 In `check`, a mutant counts as killed only when the same `test` command fails twice. If it passes the second time, saboteur goes on with the next command. When no command is left, the mutant survived. A `check` command that rejects a mutant runs twice as well, and a test command that crashes gets a second try. The second run is skipped once a mutant has survived, and in `advise`. `check` does not run again in between, so a test command must work twice after one `check`.
 
-Placeholders in `check`, `test` and `normalize`: `{file}` (relative to `root`), `{loader}` (the file extension) and `{report}` (a path for the test report, only in `test`). With `language = "rust"` also `{package}`, `{cargo_target}` and `{module}`. `{package}` is an exact Cargo package ID with a path, not a plain name, so use it only as the value of `-p`.
+Placeholders in `check`, `test` and `normalize`: `{file}` (relative to `root`), `{loader}` (the file extension) and `{report}` (a path for the test report, only in `test`: the JSON file of `jest-json`, or an optional JUnit XML file with `exit-code`). With `language = "rust"` also `{package}`, `{cargo_target}` and `{module}`. `{package}` is an exact Cargo package ID with a path, not a plain name, so use it only as the value of `-p`.
 
 With `--jobs` above 1, saboteur sets `TMPDIR` for every command of a target, and `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` when `language = "rust"`. These win over `env`. See [Performance](performance.md).

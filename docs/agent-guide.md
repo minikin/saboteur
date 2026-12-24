@@ -81,7 +81,7 @@ Check: run `saboteur --version`. If the command is not found, add `~/.cargo/bin`
 
 ## Step 2: write `saboteur.toml`
 
-First run the project's tests yourself and note the exact command and its exit codes. Then put a config in the repository root, here for Python with pytest:
+First run the project's tests and note the exact command and its exit codes. Then put a config in the repository root, here for Python with pytest:
 
 ```toml
 schema = 1
@@ -104,7 +104,7 @@ env = { PYTHONDONTWRITEBYTECODE = "1", PYTHONPATH = "." }
 check = ["python3", "-c", "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')", "{file}"]
 check_rejects = "SyntaxError|IndentationError"
 normalize = ["python3", "-c", "import ast,sys; print(ast.dump(ast.parse(sys.stdin.buffer.read())))"]
-test = [["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider"]]
+test = [["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--junitxml={report}"]]
 evidence = { format = "exit-code", killed = [1], no_tests = [5] }
 ```
 
@@ -172,21 +172,20 @@ Check: `command -v saboteur-claude claude jq` prints three paths.
 Commit the change first. Saboteur reads the config from the base commit, so that a change cannot loosen its own rules. Leave out `--config`, here and in step 5, when that commit has `saboteur.toml`. Ask the person before you commit that file to an existing project.
 
 ```sh
-base=$(git merge-base main HEAD)
 work=/tmp/saboteur-$(basename "$PWD")
-saboteur baseline --base "$base" --head HEAD --config saboteur.toml --out "$work/report.json"
+saboteur baseline --config saboteur.toml --out "$work/report.json"
 ```
 
-Use the project's own main branch, or `origin/main` in a fresh clone. When the change is on `main` itself, base and head are the same commit, and saboteur stops with exit code 2. Then use the commit before the change: `base=$(git rev-parse HEAD~1)`. Write the hash down. After you commit a new test, `HEAD~1` is another commit, and the run would test nothing.
+This tests the commits since the branch left `origin/HEAD`, `main` or `master`. The first line on stderr names both ends. When the change is on `main` itself, saboteur stops with exit code 2. Then add `--base` with the hash of the commit before the change, `git rev-parse HEAD~1`, here and in step 5. Do not pass the name: after you commit a new test, `HEAD~1` is another commit.
 
 Expected: `READY: the clean code builds and passes its tests`, exit code 0. `NOT_APPLICABLE` means that nothing in the diff can be mutated, so check `ignored` in the report.
 
 ## Step 5: check, with the LLM
 
-You need the person's yes now.
+You need the person's yes.
 
 ```sh
-saboteur check --base "$base" --head HEAD --config saboteur.toml --plan "$work/plan.json" --out "$work/report.json"
+saboteur check --config saboteur.toml --plan "$work/plan.json" --out "$work/report.json"
 ```
 
 | Exit | First word | What to do |
@@ -202,11 +201,11 @@ A kill needs two failures of the same test command. After the first survivor one
 
 ## Step 6: handle open mutants
 
-For each mutant in the report with status `survived`, `no_tests` or `timed_out`:
+`next` in the report has the next step, the ids of the open mutants, and the `command` to run again. For each mutant with status `survived`, `no_tests` or `timed_out`:
 
 1. Read `rationale`, `search` and `replace`. Find an input for which the original and the mutant behave differently.
 2. Write a test for the correct behavior with that input. If the original code is wrong, that is a real bug: stop and tell the person.
-3. Run the project's tests, commit the test, and run the same `check` command again. Keep the plan file, so that the survivor is replayed until a test kills it.
+3. Run the project's tests, commit the test, and run `next.command`. Keep the plan file, so that the survivor is replayed until a test kills it.
 
 For `timed_out`, add a test that fails fast on the mutant and runs before the one that hangs.
 
@@ -221,7 +220,7 @@ To repeat the result in CI without an LLM, see [the CI page](https://github.com/
 `saboteur advise` also shows the LLM the tests and asks for bugs that they miss. It never replaces `check`. It needs its own yes, because the test code goes to the LLM too. `tests` in the target names the files it may show.
 
 ```sh
-saboteur advise --base "$base" --head HEAD --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
+saboteur advise --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
 ```
 
 It prints `GAPS` with each missed bug, or `NO_GAPS_FOUND`, both with exit code 0. Add tests for the gaps that matter and run it again. See [the advise page](https://github.com/minikin/saboteur/blob/main/docs/advise.md).
@@ -313,7 +312,7 @@ Report: /tmp/demo/report.json
 | Stage or message | Cause and fix |
 | --- | --- |
 | `check` | The `check` command failed and `check_rejects` did not match. Read the output: extend the pattern only if the mutant caused it |
-| `test` with an unknown exit code | The runner stopped for another reason than a failed test. pytest without `-x` exits with 2 when a file cannot be imported. Do not add it to `killed`. Report it |
+| A mutant with status `unclear` | The runner stopped for another reason than a failed test. pytest without `-x` exits with 2 when a file cannot be imported. Do not add it to `killed`. Report it |
 | `too_few_kills` | Most mutants were rejected or did not compile, often because the change is very small. Look at `reject_reason` and tell the person |
 
 ## What to tell the person at the end

@@ -17,8 +17,7 @@ pub fn write(
     out: &Path,
 ) -> String {
     let mut text = format!("{}: {}\n", report.verdict.name(), one_line(&report.reason));
-    let shown = |m: &&MutantResult| m.status.is_open() && m.dismissed.is_none();
-    for mutant in report.mutants.iter().filter(shown) {
+    for mutant in report.mutants.iter().filter(|m| m.is_unsettled()) {
         text.push_str(&open_mutant(mutant));
     }
     if let Some(failure) = &report.failure {
@@ -27,8 +26,8 @@ pub fn write(
     if report.verdict == Verdict::Pass {
         text.push_str(&limits_of_a_pass(report));
     }
-    if let Some(next) = next_step(report) {
-        text.push_str(&format!("\nNext: {next}\n"));
+    if let Some(next) = &report.next {
+        text.push_str(&format!("\nNext: {}\n", next.action));
     }
     text.push_str(&format!("Report: {}\n", out.display()));
     text
@@ -49,13 +48,13 @@ fn open_mutant(mutant: &MutantResult) -> String {
     let how = match mutant.status {
         Status::NoTests => "no test ran",
         Status::TimedOut => "the tests ran out of time",
+        Status::Unclear => "no clear result",
         _ if mutant.flaky => "survived, the tests failed once and passed once",
         _ => "survived",
     };
-    let line = mutant.line.unwrap_or_default();
     let mut text = format!(
-        "\n{}:{line}: {how}\n  {}\n",
-        one_line(&mutant.file),
+        "\n{}: {how}\n  {}\n",
+        one_line(&mutant.place()),
         one_line(&mutant.rationale)
     );
     for (sign, code) in [("-", &mutant.search), ("+", &mutant.replace)] {
@@ -73,10 +72,7 @@ fn what_failed(
 ) -> String {
     let mut text = String::new();
     if verdict == Verdict::Survivors {
-        text.push_str(&format!(
-            "\nThe run also stopped early: {}\n",
-            one_line(&failure.message)
-        ));
+        text.push_str(&format!("\nAlso: {}\n", one_line(&failure.message)));
     }
     if !failure.command.is_empty() {
         text.push_str(&format!(
@@ -111,7 +107,7 @@ fn limits_of_a_pass(report: &Report) -> String {
     text
 }
 
-fn next_step(report: &Report) -> Option<String> {
+pub fn next_step(report: &Report) -> Option<String> {
     let is_flaky = |m: &MutantResult| m.is_open_gap() && m.flaky;
     let text = match (report.verdict, &report.failure) {
         (Verdict::Survivors, _) if report.mutants.iter().any(is_flaky) => {
@@ -187,7 +183,7 @@ fn plain(text: &str) -> String {
 }
 
 /// A line break would let a file name or an LLM write a verdict of its own.
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     plain(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

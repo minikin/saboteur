@@ -23,34 +23,39 @@ const TAIL_BYTES: u64 = 4000;
 /// Set by SIGINT or SIGTERM. Every wait checks it, so no command outlives a cancelled run.
 #[derive(Clone, Default)]
 pub struct Interrupt {
-    signal: Arc<AtomicBool>,
-    cancelled: Arc<AtomicBool>,
+    own: Arc<AtomicBool>,
+    above: Vec<Arc<AtomicBool>>,
 }
 
 impl Interrupt {
     pub fn install() -> Result<Self> {
         let flag = Self::default();
         for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
-            signal_hook::flag::register(signal, Arc::clone(&flag.signal))
+            signal_hook::flag::register(signal, Arc::clone(&flag.own))
                 .map_err(|e| internal("signal handler", e))?;
         }
         Ok(flag)
     }
 
     pub fn is_set(&self) -> bool {
-        self.signal.load(Ordering::Relaxed) || self.cancelled.load(Ordering::Relaxed)
+        self.above
+            .iter()
+            .chain([&self.own])
+            .any(|flag| flag.load(Ordering::Relaxed))
     }
 
-    /// Hears the same signals, and can also be cancelled without stopping anything else.
+    /// Stops with everything above it, and can also be cancelled without stopping anything else.
     pub fn group(&self) -> Self {
+        let mut above = self.above.clone();
+        above.push(Arc::clone(&self.own));
         Self {
-            signal: Arc::clone(&self.signal),
-            cancelled: Arc::default(),
+            own: Arc::default(),
+            above,
         }
     }
 
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.own.store(true, Ordering::Relaxed);
     }
 }
 
@@ -268,11 +273,11 @@ mod tests {
     #[test]
     fn a_cancelled_group_does_not_stop_the_run() {
         let run = Interrupt::default();
-        let group = run.group();
+        let (group, other) = (run.group(), run.group().group());
         group.cancel();
-        assert!(group.is_set() && !run.is_set());
-        run.signal.store(true, Ordering::Relaxed);
-        assert!(run.group().is_set());
+        assert!(group.is_set() && !run.is_set() && !other.is_set());
+        run.cancel();
+        assert!(other.is_set());
     }
 
     #[test]

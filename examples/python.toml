@@ -18,5 +18,5 @@ env = { PYTHONDONTWRITEBYTECODE = "1", PYTHONPATH = "." }
 check = ["python3", "-c", "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')", "{file}"]
 check_rejects = "SyntaxError|IndentationError"
 normalize = ["python3", "-c", "import ast,sys; print(ast.dump(ast.parse(sys.stdin.buffer.read())))"]
-test = [["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider"]]
+test = [["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--junitxml={report}"]]
 evidence = { format = "exit-code", killed = [1], no_tests = [5] }

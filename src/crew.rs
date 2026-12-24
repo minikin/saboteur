@@ -7,6 +7,7 @@ use std::thread;
 use std::time::Instant;
 
 use crate::exec::Interrupt;
+use crate::progress::say;
 use crate::report::MutantResult;
 use crate::stop::{Failure, Result, Stage, Stop};
 use crate::worker::{Subject, Worker};
@@ -52,6 +53,25 @@ impl FirstError {
             .unwrap_or_else(PoisonError::into_inner)
             .map_or(Ok(()), Err)
     }
+}
+
+/// Do both at the same time. The first failure stops the other side, and it is the one that is reported.
+pub fn both(
+    interrupt: &Interrupt,
+    aside: impl FnOnce() -> Result<()> + Send,
+    here: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let error = FirstError::default();
+    let note = |result: Result<()>| {
+        if let Err(stop) = result {
+            error.note(stop, interrupt);
+        }
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| note(aside()));
+        note(here());
+    });
+    error.into_result()
 }
 
 /// Do every item with up to `threads` threads. The results keep the order of the items, and the first error stops the rest.
@@ -175,6 +195,7 @@ impl Crew {
         }
         let order: Vec<usize> = (0..tasks.len()).collect();
         let once = &self.one_failure_is_enough;
+        let done = AtomicUsize::new(0);
         let (finished, outcome) =
             hand_out(&mut self.workers, &order, &self.interrupt, |worker, &at| {
                 let task = &tasks[at];
@@ -184,6 +205,12 @@ impl Crew {
                 if result.status.is_gap() && !task.dismissed {
                     once.store(true, Ordering::Relaxed);
                 }
+                let number = done.fetch_add(1, Ordering::Relaxed) + 1;
+                say(&format!(
+                    "mutant {number} of {}: {}",
+                    tasks.len(),
+                    result.in_short()
+                ));
                 Ok((at, result))
             });
         let mut results = vec![None; tasks.len()];
@@ -228,6 +255,9 @@ impl Crew {
         &mut self,
         killed: &[&Subject],
     ) -> Result<()> {
+        if !killed.is_empty() {
+            say("testing the clean code again");
+        }
         let jobs = u32::try_from(self.workers.len()).unwrap_or(u32::MAX);
         self.all(|number, worker| {
             worker.pause(worker.clean_time() * number / jobs);

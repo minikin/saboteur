@@ -142,6 +142,49 @@ impl Repo {
             .map_err(|_| Stop::Usage(format!("{rev:?} is not a commit in this repository")))
     }
 
+    /// Where `head` left the main branch, and the name of that branch.
+    pub fn fork_point(
+        &self,
+        head: &str,
+    ) -> Result<(String, String)> {
+        let main = self.main_branch()?;
+        let base = self.git(&["merge-base", &main, head]).map_err(|_| {
+            Stop::Usage(format!(
+                "{head} and {main} have no common commit, pass --base"
+            ))
+        })?;
+        Ok((line(&base), main))
+    }
+
+    /// Never a guess between two, because a wrong base would leave changes untested.
+    fn main_branch(&self) -> Result<String> {
+        let exists = |name: &&str| self.commit(name).is_ok();
+        let default = [
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ];
+        if let Ok(name) = self.git(&default)
+            && let name = line(&name)
+            && exists(&name.as_str())
+        {
+            return Ok(name);
+        }
+        for pair in [["origin/main", "origin/master"], ["main", "master"]] {
+            match pair.iter().copied().filter(exists).collect::<Vec<_>>()[..] {
+                [] => {},
+                [name] => return Ok(name.to_owned()),
+                _ => {
+                    let why = format!("{} and {} both exist, pass --base", pair[0], pair[1]);
+                    return Err(Stop::Usage(why));
+                },
+            }
+        }
+        let why = "no main branch found (origin/HEAD, main or master), pass --base";
+        Err(Stop::Usage(why.to_owned()))
+    }
+
     /// Files with changes that are not in `head`, when `head` is what is checked out. It is only for a warning, so a
     /// failure here is no reason to stop. `git diff` would write the index of the user's repository.
     pub fn uncommitted(

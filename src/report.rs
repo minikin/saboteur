@@ -18,6 +18,8 @@ pub enum Status {
     NoTests,
     TimedOut,
     CheckFailed,
+    /// The commands gave no answer that the config explains. The run goes on and cannot pass.
+    Unclear,
     Rejected,
 }
 
@@ -29,7 +31,19 @@ impl Status {
 
     /// Someone still has to look at it.
     pub fn is_open(self) -> bool {
-        self.is_gap() || self == Self::TimedOut
+        self.is_gap() || matches!(self, Self::TimedOut | Self::Unclear)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Killed => "killed",
+            Self::Survived => "survived",
+            Self::NoTests => "no test ran",
+            Self::TimedOut => "ran out of time",
+            Self::CheckFailed => "does not build",
+            Self::Unclear => "no clear result",
+            Self::Rejected => "rejected",
+        }
     }
 }
 
@@ -48,6 +62,9 @@ pub struct MutantResult {
     pub replace: String,
     pub rationale: String,
     pub failed_tests: Vec<String>,
+    /// Why the status is `unclear`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unclear: Option<Failure>,
     /// The same test command failed and then passed on this mutant, so its failure proves nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub flaky: bool,
@@ -68,10 +85,28 @@ impl MutantResult {
             replace: mutant.replace.clone(),
             rationale: mutant.rationale.clone(),
             failed_tests: Vec::new(),
+            unclear: None,
             flaky: false,
             check_ms: 0,
             test_ms: 0,
         }
+    }
+
+    pub fn place(&self) -> String {
+        format!("{}:{}", self.file, self.line.unwrap_or_default())
+    }
+
+    /// For the progress on stderr.
+    pub fn in_short(&self) -> String {
+        let is_kill = self.status == Status::Killed;
+        let by = self.failed_tests.first().filter(|_| is_kill);
+        let by = by.map_or(String::new(), |test| format!(" by {test}"));
+        format!("{} {}{by}", self.place(), self.status.name())
+    }
+
+    /// A reviewer or a new test still has to settle it.
+    pub fn is_unsettled(&self) -> bool {
+        self.status.is_open() && self.dismissed.is_none()
     }
 
     /// A gap that nobody has dismissed.
@@ -117,6 +152,16 @@ pub struct TestsShown {
     pub left_out: BTreeSet<String>,
 }
 
+/// What to do now, for a program that reads only the report.
+#[derive(Debug, Serialize)]
+pub struct Next {
+    pub action: String,
+    /// The IDs of the mutants that a test or a reviewer still has to settle.
+    pub open_mutants: Vec<String>,
+    /// Run it after the action is done and committed. `--base` is pinned, so the whole change is tested again.
+    pub command: Vec<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub schema: u32,
@@ -131,6 +176,9 @@ pub struct Report {
     pub tests: Option<TestsShown>,
     pub verdict: Verdict,
     pub reason: String,
+    /// Missing when there is nothing to do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<Next>,
     pub failure: Option<Failure>,
     /// Pass this ID in a dismissal to state that the whole diff has nothing to test.
     pub diff_id: String,

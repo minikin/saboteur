@@ -3,16 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::advice::{self, TestFile};
 use crate::config::{Config, Language, Target};
-use crate::crew::{Crew, Task, explain, spread};
+use crate::crew::{Crew, Task, both, explain, spread};
 use crate::exec::Interrupt;
-use crate::generator;
+use crate::generator::{self, Gate};
 use crate::lines::{self, Lines};
 use crate::plan::{self, Kind, Mutant, Plan, SavedFile, SavedMutant, Segment};
+use crate::progress::say;
 use crate::repo::{Change, Home, Repo, sha256};
 use crate::report::{
     Dismissals, Ignored, MutantResult, PlanInfo, Report, Status, TestsShown, Timing,
@@ -55,6 +55,13 @@ pub struct Run {
     timing: Timing,
     /// The clean tests still passed after the last kill, so every kill counts.
     kills_confirmed: bool,
+}
+
+/// What the calls to the generator wait for, and what ends them.
+struct Terms<'a> {
+    deadline: Instant,
+    clean: &'a Gate,
+    interrupt: &'a Interrupt,
 }
 
 /// A generator request that is ready to be sent.
@@ -135,13 +142,21 @@ impl Run {
         }
         self.timing.baseline = millis(self.started.elapsed());
         first.clock.baseline_left = left(deadline);
-        let result = self.prove_baseline(&mut first);
+        self.run_tests(first, &home, interrupt)
+    }
+
+    fn run_tests(
+        &mut self,
+        first: Worker,
+        home: &Home,
+        interrupt: Interrupt,
+    ) -> Result<()> {
+        let inputs = Arc::clone(&self.inputs);
         let mut crew = Crew::new(first, interrupt, self.is_advice());
-        let result = result.and_then(|()| match &inputs.plan {
-            Some((_, path)) => self.work(&mut crew, &home, path),
-            None if inputs.jobs > 1 => self.prove_side_by_side(&mut crew, &home),
-            None => Ok(()),
-        });
+        let result = match &inputs.plan {
+            Some((_, path)) => self.work(&mut crew, home, path),
+            None => self.prove_only(&mut crew, home),
+        };
         self.timing.baseline += millis(crew.workers[0].clock.baseline_spent);
         result
     }
@@ -165,11 +180,19 @@ impl Run {
         }
     }
 
-    fn prove_side_by_side(
+    /// Prove every changed file, in every clone.
+    fn prove_only(
         &self,
         crew: &mut Crew,
         home: &Home,
     ) -> Result<()> {
+        say("building and testing the clean code");
+        for subject in self.subjects.iter() {
+            crew.workers[0].prove(subject)?;
+        }
+        if self.inputs.jobs == 1 {
+            return Ok(());
+        }
         let started = Instant::now();
         let jobs = self.inputs.jobs;
         let workers = hire(&self.inputs, &self.subjects, home, crew, jobs, false)?;
@@ -214,13 +237,12 @@ impl Run {
         plan_path: &Path,
     ) -> Result<()> {
         let (missing, requests) = self.open_requests()?;
-        self.hire_and_ask(crew, home, &missing, &requests)?;
-        // The mutants are paid for. A crash from here on must not lose them.
-        crate::report::write_json(plan_path, &self.plan)?;
+        self.prove_and_ask(crew, home, plan_path, &missing, &requests)?;
         self.test_mutants(crew, &self.planned())?;
         if !self.is_advice() {
             self.top_up(crew)?;
         }
+        self.need_clear_results()?;
         // A broken environment can also look like a mutant that does not build.
         let judged: BTreeSet<&str> = self
             .mutants
@@ -242,6 +264,27 @@ impl Run {
         Ok(())
     }
 
+    /// A mutant without a clear result can hide a gap. Only a reviewer can say that it does not matter.
+    fn need_clear_results(&self) -> Result<()> {
+        let is_open = |m: &&MutantResult| m.dismissed.is_none();
+        let mut unclear = self
+            .mutants
+            .iter()
+            .filter(is_open)
+            .filter_map(|m| Some((m.place(), m.unclear.clone()?)));
+        let Some((place, mut failure)) = unclear.next() else {
+            return Ok(());
+        };
+        failure.message = format!("{place}: {}", failure.message);
+        let more = unclear.count();
+        if more > 0 {
+            failure.message.push_str(&format!(
+                ", and {more} more mutant(s) without a clear result"
+            ));
+        }
+        Err(failure.into())
+    }
+
     fn planned(&self) -> Vec<Mutant> {
         self.subjects
             .iter()
@@ -250,11 +293,13 @@ impl Run {
             .collect()
     }
 
-    /// The generator only waits for the network, so the extra clones are built in the meantime.
-    fn hire_and_ask(
+    /// The generator only waits for the network, so the clean code is built and tested in the meantime. When one side
+    /// fails, the other one stops.
+    fn prove_and_ask(
         &mut self,
         crew: &mut Crew,
         home: &Home,
+        plan_path: &Path,
         missing: &[usize],
         requests: &[Request],
     ) -> Result<()> {
@@ -265,25 +310,28 @@ impl Run {
         // Without a request there is no waiting time to use.
         let warm_up = !requests.is_empty();
         let (inputs, subjects) = (Arc::clone(&self.inputs), Arc::clone(&self.subjects));
-        let (hired, asked) = thread::scope(|scope| {
-            let crew = &*crew;
-            let hired = scope.spawn(|| hire(&inputs, &subjects, home, crew, jobs, warm_up));
-            let asked = self.ask(requests, missing, deadline);
-            if asked.is_err() {
-                crew.interrupt.cancel();
-            }
-            let waited = Instant::now();
-            let hired = hired
-                .join()
-                .unwrap_or_else(|_| Err(internal("build a clone", "a thread crashed")));
-            (hired.map(|workers| (workers, waited.elapsed())), asked)
-        });
-        asked?;
-        let (workers, waited) = hired?;
-        // Building is part of the baseline. It takes nothing from the time for the mutants.
-        crew.workers[0].clock.spend(waited);
-        crew.workers.extend(workers);
-        Ok(())
+        let interrupt = crew.interrupt.clone();
+        let clean = Gate::default();
+        let prove = || {
+            prove_one_of_each_target(&subjects, &mut crew.workers[0])?;
+            clean.open(crew.workers[0].clock.deadline);
+            let started = Instant::now();
+            let workers = hire(&inputs, &subjects, home, crew, jobs, warm_up)?;
+            // Building is part of the baseline. It takes nothing from the time for the mutants.
+            crew.workers[0].clock.spend(started.elapsed());
+            crew.workers.extend(workers);
+            Ok(())
+        };
+        both(&interrupt, prove, || {
+            let terms = Terms {
+                deadline,
+                clean: &clean,
+                interrupt: &interrupt,
+            };
+            self.ask(requests, missing, &terms)?;
+            // The mutants are paid for. A crash from here on must not lose them.
+            crate::report::write_json(plan_path, &self.plan)
+        })
     }
 
     /// Every changed file must be ignored by a rule or belong to a target.
@@ -473,19 +521,6 @@ impl Run {
         Ok(())
     }
 
-    /// Prove one file of each target before the generator is paid. The others follow when they get a mutant.
-    fn prove_baseline(
-        &self,
-        worker: &mut Worker,
-    ) -> Result<()> {
-        let all = self.inputs.plan.is_none();
-        let mut targets = BTreeSet::new();
-        self.subjects
-            .iter()
-            .filter(|subject| targets.insert(subject.target) || all)
-            .try_for_each(|subject| worker.prove(subject))
-    }
-
     /// The test files at head, and the test code inside the changed files.
     fn read_test_files(
         &mut self,
@@ -671,9 +706,9 @@ impl Run {
         &mut self,
         requests: &[Request],
         missing: &[usize],
-        deadline: Instant,
+        terms: &Terms<'_>,
     ) -> Result<()> {
-        let (mutants, answered, outcome) = self.generate(requests, deadline)?;
+        let (mutants, answered, outcome) = self.generate(requests, terms)?;
         for mutant in mutants {
             self.remember(mutant);
         }
@@ -738,7 +773,7 @@ impl Run {
     fn generate(
         &mut self,
         requests: &[Request],
-        deadline: Instant,
+        terms: &Terms<'_>,
     ) -> Result<(Vec<Mutant>, BTreeSet<usize>, Result<()>)> {
         if requests.is_empty() {
             return Ok((Vec::new(), BTreeSet::new(), Ok(())));
@@ -749,8 +784,14 @@ impl Run {
             .map(|request| self.write_request(request))
             .collect::<Result<Vec<_>>>()?;
         let config = &self.inputs.config;
-        let answers =
-            generator::call_all(&config.generator, &bodies, deadline, &self.inputs.interrupt);
+        say(&format!("asking for mutants, {} call(s)", bodies.len()));
+        let answers = generator::call_all(
+            &config.generator,
+            &bodies,
+            terms.deadline,
+            terms.clean,
+            terms.interrupt,
+        );
         self.plan_info.calls += answers.calls;
         self.timing.generator += millis(started.elapsed());
         let mut mutants = Vec::new();
@@ -765,6 +806,7 @@ impl Run {
                     .take(config.limits.mutants_per_call),
             );
         }
+        say(&format!("the generator wrote {} mutant(s)", mutants.len()));
         Ok((mutants, answered, answers.outcome))
     }
 
@@ -837,9 +879,13 @@ impl Run {
                 if turn > rounds {
                     break;
                 }
-                let deadline = crew.workers[0].clock.deadline;
-                let (mutants, _, outcome) =
-                    self.generate(&[Request { target, batch }], deadline)?;
+                let terms = Terms {
+                    deadline: crew.workers[0].clock.deadline,
+                    clean: &Gate::default(),
+                    interrupt: &crew.interrupt,
+                };
+                let request = [Request { target, batch }];
+                let (mutants, _, outcome) = self.generate(&request, &terms)?;
                 outcome?;
                 for mutant in &mutants {
                     self.remember(mutant.clone());
@@ -1065,6 +1111,7 @@ impl Run {
                 (Status::NoTests, None) => &mut counts.no_tests,
                 (Status::TimedOut, None) => &mut counts.timed_out,
                 (Status::CheckFailed, None) => &mut counts.check_failed,
+                (Status::Unclear, None) => &mut counts.unclear,
                 (Status::Rejected, None) => &mut counts.rejected,
             } += 1;
         }
@@ -1136,6 +1183,7 @@ impl Run {
             tests: self.tests_shown,
             verdict,
             reason,
+            next: None,
             failure,
             diff_id,
             diff_dismissed,
@@ -1147,6 +1195,20 @@ impl Run {
             timing_ms: self.timing,
         }
     }
+}
+
+/// The other files of a target follow when they get a mutant.
+fn prove_one_of_each_target(
+    subjects: &[Subject],
+    worker: &mut Worker,
+) -> Result<()> {
+    say("building and testing the clean code");
+    let mut targets = BTreeSet::new();
+    for subject in subjects.iter().filter(|s| targets.insert(s.target)) {
+        worker.prove(subject)?;
+    }
+    say("the clean code passes its tests");
+    Ok(())
 }
 
 /// Build the other clones, all at the same time. The first worker is already there.

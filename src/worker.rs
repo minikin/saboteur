@@ -13,6 +13,7 @@ use tempfile::TempDir;
 use crate::config::{Config, Language, Setup, Target};
 use crate::evidence::{self, Outcome};
 use crate::exec::{self, Interrupt, Output, Spec};
+use crate::junit;
 use crate::lines::Lines;
 use crate::repo::{Workspace, sha256};
 use crate::report::{MutantResult, Status};
@@ -281,8 +282,21 @@ impl Worker {
             self.workspace.keep_file(&subject.path, &self.interrupt)
         };
         write(text)?;
-        result.status = self.judge(subject, twice, result)?;
-        write(&subject.head_text)
+        match self.judge(subject, twice, result) {
+            Ok(status) => {
+                result.status = status;
+                write(&subject.head_text)
+            },
+            Err(Stop::Failed(failure)) if matches!(failure.stage, Stage::Check | Stage::Test) => {
+                result.status = Status::Unclear;
+                result.unclear = Some(*failure);
+                write(&subject.head_text)?;
+                // The mutant or the environment can be the cause, and only clean code can tell them apart.
+                self.forget();
+                self.prove(subject)
+            },
+            Err(stop) => Err(stop),
+        }
     }
 
     /// What keeps this worker's commands away from the files of the others. It wins over the config.
@@ -485,11 +499,13 @@ impl Worker {
             limit,
             stage,
         )?;
-        let mut outcome = evidence::read(
-            &target.evidence,
-            out.code,
-            &fs::read(&report).unwrap_or_default(),
-        );
+        let report = fs::read(&report).unwrap_or_default();
+        let mut outcome = evidence::read(&target.evidence, out.code, &report);
+        if let Outcome::Failed(names) = &mut outcome
+            && names.is_empty()
+        {
+            *names = junit::failed_tests(&report);
+        }
         if let Outcome::Failed(names) | Outcome::Crashed(names) = &mut outcome {
             // Runners print absolute paths, and the clone's location means nothing to the reader of a report.
             let clone = format!("{}/", self.workspace.root.display());

@@ -26,7 +26,7 @@ No test suite catches everything, so an LLM that sees the tests can nearly alway
 
    ```sh
    work=/tmp/saboteur-$(basename "$PWD")
-   saboteur advise --base main --head HEAD --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
+   saboteur advise --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
    ```
 
    Leave out `--config` once the base commit has `saboteur.toml`. Keep both files outside the repository, because a committed copy blocks the next run.

@@ -83,7 +83,7 @@ The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` a
 
    ```sh
    work=/tmp/saboteur-$(basename "$PWD")
-   saboteur baseline --base main --head HEAD --config saboteur.toml --out "$work/report.json"
+   saboteur baseline --config saboteur.toml --out "$work/report.json"
    ```
 
    Leave out `--config`, here and below, once the base commit has `saboteur.toml`.
@@ -91,16 +91,16 @@ The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` a
 4. Test the change:
 
    ```sh
-   saboteur check --base main --head HEAD --config saboteur.toml --plan "$work/plan.json" --out "$work/report.json"
+   saboteur check --config saboteur.toml --plan "$work/plan.json" --out "$work/report.json"
    ```
 
 5. Optional: ask what your tests miss. The LLM sees the tests this time, and the answer never fails a change. See [Find gaps in your tests](docs/advise.md):
 
    ```sh
-   saboteur advise --base main --head HEAD --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
+   saboteur advise --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
    ```
 
-`--base` must be an ancestor of `--head`. Use `$(git merge-base main HEAD)` when main has moved on. Without `--config` the config is read from the base commit, so a change cannot loosen its own rules. Only commits are tested, and uncommitted files give a warning.
+A run tests the commits between the main branch and `HEAD`, and the first line of its progress on stderr names both ends. The main branch is `origin/HEAD`, or else `main` or `master`. Pass `--base` and `--head` for other commits, for example `--base HEAD~1` when you work on main itself. Without `--config` the config is read from the base commit, so a change cannot loosen its own rules. Only commits are tested, and uncommitted files give a warning.
 
 This is what a survivor looks like. The change makes orders below 50 free, and no test uses exactly 50:
 
@@ -129,14 +129,16 @@ Report: /tmp/demo/report.json
 
 ## What you can rely on
 
-- The clean code must build and pass before the LLM is called. Each different test command runs on it once before the first mutant that needs it, so a command without `{file}` runs once.
+- The clean code must build and pass before the first mutant is tested. The LLM works in the meantime. When the clean code fails, the calls are stopped, and it costs you at most four: the others wait until the clean tests pass. `saboteur baseline` finds broken code without any call.
+- Each different test command runs on it once before the first mutant that needs it, so a command without `{file}` runs once.
 - The clean code must build and pass again after the last kill, so tests that break during the run and stay broken end in `BLOCKED` and not in `PASS`. `check` skips this last run when a mutant survived, because the run fails anyway. `advise` always does it. `kills_confirmed` in the report says whether it happened.
 - A kill in `check` needs two failures of the same test command. When the command passes the second time, its failure does not count and the report has `flaky: true` for this mutant. The mutant then counts as survived, unless a later command in `test` catches it. A `check` command that rejects a mutant runs twice as well, and a test command that crashes gets a second try. Second runs are skipped once a mutant has survived, and in `advise`. This lowers the risk from flaky tests and does not remove it.
 - The private clone goes back to its state after `setup` before every `check` and `test` command. Files that git tracks are restored and new files are deleted. Files that `.gitignore` names and new files from `setup` stay, so build caches survive. A test that writes an ignored snapshot or cache can still cause a wrong kill.
 - A change that only deletes code or only changes a file mode leaves no line to mutate. It is `BLOCKED` until a reviewer [dismisses](docs/dismissals.md) it. Beside other changes, the first line of the output names such files.
 - A test command that fails on any edited file, such as `git diff --exit-code` or a format check, makes mutants look caught.
 - Every changed file must match a target or an `ignore` rule. A forgotten folder blocks the run.
-- Only outcomes listed in the config count. An unknown exit code blocks the run.
+- Only outcomes listed in the config count. A mutant with an unknown exit code has no clear result. The clean code is tested again, the run goes on with the other mutants, and it ends in `BLOCKED`, or in `SURVIVORS` when one survived.
+- `next` in the report has the next step, the ids of the open mutants, and the command to run again.
 - Mutants are saved in the plan file. A retry replays them without a new LLM call, and a survivor stays until a test kills it. When one LLM call fails, the answers for other files stay in the plan.
 - `--out` refuses an existing file that is not a saboteur report.
 - A `PASS` also prints how many mutants a reviewer dismissed, and the changed files without a killed mutant.

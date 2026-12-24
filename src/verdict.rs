@@ -54,6 +54,7 @@ pub struct Counts {
     pub timed_out: usize,
     pub dismissed: usize,
     pub check_failed: usize,
+    pub unclear: usize,
     pub rejected: usize,
 }
 
@@ -187,7 +188,7 @@ mod tests {
             diff_dismissed: bool,
         ) {
             let killed = kills.iter().map(|k| k.0).sum();
-            let counts = Counts { killed, survived, no_tests, timed_out, dismissed, check_failed, rejected };
+            let counts = Counts { killed, survived, no_tests, timed_out, dismissed, check_failed, rejected, unclear: 0 };
             let targets: Vec<_> = kills.iter().map(|&(killed, needed)| TargetResult {
                 name: "t".into(), killed, needed, files_without_kill: vec![],
             }).collect();

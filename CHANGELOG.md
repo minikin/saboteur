@@ -14,7 +14,12 @@ Saboteur and cargo-crap are required checks on its own pull requests.
 
 - `saboteur advise` shows the LLM your tests, and lists the bugs they miss. It never fails a change.
 - `--jobs` tests several mutants at once, each in its own clone. The default is 1.
-- Up to four calls to the generator run at the same time when a change needs more than one.
+- Up to four calls to the generator run at the same time when a change needs more than one, and while the clean code is built and tested. The other calls wait until the clean code passes.
+- Each step and each tested mutant prints a line on stderr.
+- A mutant without a clear result no longer ends the run. It is `unclear` in the report, the other mutants are tested, and the run cannot pass.
+- `--base` and `--head` are optional. The default is the commits since the branch left the main branch.
+- `next` in the report has the next step, the ids of the open mutants, and the command to run again.
+- With `exit-code`, a JUnit XML file at `{report}` names the failed tests.
 - `saboteur guide` prints a guide for coding agents that matches the installed version and needs no network.
 - A kill in `check` needs two failures of the same test command. A failure that does not repeat gives `flaky: true` in the report and does not count.
 - `check` skips the last clean run when a mutant survived. `kills_confirmed` in the report says whether that run happened.
