@@ -68,9 +68,9 @@ body {
 /* Header */
 header {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: auto 1fr auto;
   align-items: end;
-  gap: 40px;
+  gap: 48px;
   margin-bottom: 30px;
 }
 .eyebrow {
@@ -97,12 +97,23 @@ h1 {
   font-weight: 700;
 }
 .side { text-align: right; display: grid; justify-items: end; gap: 16px; }
-.tagline { margin: 0; font-size: 21px; line-height: 1.4; color: var(--muted); max-width: 560px; }
+.tagline { margin: 0; font-size: 21px; line-height: 1.4; color: var(--muted); max-width: 430px; text-wrap: balance; }
 .tagline b { color: var(--ink); font-weight: 600; }
 .badge-row { display: flex; align-items: center; gap: 12px; }
 .badge-row img { height: 29px; width: auto; display: block; }
 .badge-row .pill-dark, :root[data-theme="dark"] .badge-row .pill-light { display: none; }
 :root[data-theme="dark"] .badge-row .pill-dark { display: block; }
+
+/* Time against cargo-mutants */
+.time { padding: 16px 22px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.time strong { display: block; font-size: 23px; line-height: 1.2; letter-spacing: -.02em; white-space: nowrap; }
+.time strong em { font-style: normal; color: var(--accent); }
+.bar { display: grid; grid-template-columns: 118px 1fr 62px; align-items: center; gap: 10px; margin-top: 9px; font-size: 16px; }
+.bar i { height: 14px; border-radius: 4px; background: var(--muted); opacity: .45; }
+.bar.ours { font-weight: 700; }
+.bar.ours i { background: var(--accent); opacity: 1; }
+.bar span:last-child { text-align: right; }
+.time small { display: block; margin-top: 10px; font-size: 14px; color: var(--muted); }
 
 /* Panels */
 .grid {
@@ -218,6 +229,12 @@ pre, code, .dl, .label code { font-variant-ligatures: none !important; }
     </div>
     <h1>Find the bugs<br>your tests would miss,<br>before you merge</h1>
   </div>
+  <div class="time">
+    <strong><em>{{LESS}} less time</em> than cargo-mutants</strong>
+    <div class="bar"><span>cargo-mutants</span><i></i><span>{{RULES}} min</span></div>
+    <div class="bar ours"><span>saboteur</span><i style="width:{{SHARE}}"></i><span>{{OURS}} min</span></div>
+    <small>Ten changes in six Rust projects, no LLM wait</small>
+  </div>
   <div class="side">
     <p class="tagline">An <b>LLM</b> writes small realistic bugs in the lines you changed. <b>Your own tests</b> must catch them. When one survives, the run <b>fails</b>.</p>
     <div class="badge-row">
@@ -246,7 +263,7 @@ pre, code, .dl, .label code { font-variant-ligatures: none !important; }
   </section>
 
   <section class="slot t-pass">
-    <div class="label"><span class="dot"></span>Four tests later <code>same bugs, no new LLM call</code></div>
+    <div class="label"><span class="dot"></span>Four tests later <code>same bugs, no new LLM call, {{SECONDS}} s</code></div>
     <div class="card term">
       <div class="term-bar"><i></i><i></i><i></i></div>
 <pre><span class="prompt">$ <b>saboteur check --plan plan.json --out report.json</b></span>

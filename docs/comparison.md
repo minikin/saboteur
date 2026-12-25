@@ -2,27 +2,59 @@
 
 [cargo-mutants](https://crates.io/crates/cargo-mutants) changes Rust code by fixed rules. Saboteur asks an LLM for bugs. This page measures both on the same ten changes from six public Rust projects.
 
-Saboteur needed half the time and left 20 survivors to read in place of 48. cargo-mutants found more missing tests in one run, 20 against 16. The two mostly find different ones, so neither replaces the other.
+Why cargo-mutants? Most projects of the author are in Rust, and cargo-mutants works only with Rust. Saboteur works with any language, but its speed was measured only on Rust.
 
-## Results
+**Saboteur needed half the time: 13 minutes in place of 26 for all ten changes.** It also left 20 survivors to read in place of 48. cargo-mutants found more missing tests in one run, 20 against 16.
 
-How many survivors you have to read, how many different tests they show to be missing, and how long a run takes:
+That is a deliberate choice. Saboteur tests a few bugs, so it is fast enough for every task and every pull request. cargo-mutants tries everything and needs more time, so on a large project you may run it once a week. The two mostly find different missing tests, so use both.
+
+## Time
+
+How long each tool took to test the change, from an empty build folder to the result:
+
+<!-- bench:wait -->
+
+| Change | cargo-mutants | saboteur | Time saved | saboteur, LLM takes 60 s | Time saved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 110 s | 128 s | -17% | 128 s | -17% |
+| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 401 s | 122 s | 69% | 121 s | 70% |
+| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 98 s | 85 s | 13% | 82 s | 17% |
+| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 187 s | 80 s | 57% | 104 s | 44% |
+| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 166 s | 58 s | 65% | 85 s | 49% |
+| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 155 s | 78 s | 50% | 107 s | 31% |
+| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 134 s | 94 s | 30% | 146 s | -9% |
+| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 95 s | 49 s | 49% | 78 s | 18% |
+| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 185 s | 64 s | 65% | 88 s | 52% |
+| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 38 s | 23 s | 41% | 66 s | -72% |
+| **All ten** | **1569 s** | **782 s** | **50%** | **1005 s** | **36%** |
+
+<!-- /bench:wait -->
+
+- **The first saboteur column** is a run that does not wait for the LLM, such as CI with a committed plan. It is the average of three runs.
+- **The second one** is a single run with new bugs, where the LLM takes 60 seconds to answer. We chose the 60 seconds, a real call can be shorter or longer. Saboteur builds and tests the clean code in the meantime, so on average only 21 of them add to the run.
+- **Where saboteur was slower:** on bat 6822c4b in both columns, and with the wait also on ripgrep 76b7708 and zoxide.
+
+The time goes down because saboteur tests up to five bugs for a change, and cargo-mutants tests every place where a rule fits, 28 on average.
+
+## Survivors and missing tests
+
+How many survivors you have to read, and how many different tests they show to be missing:
 
 <!-- bench:summary -->
 
-| Change | Survivors to read, saboteur | Survivors to read, cargo-mutants | Real gaps, saboteur | Real gaps, cargo-mutants | Time, saboteur | Time, cargo-mutants |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 3 | 1 | 3 | 1 | 128 s | 110 s |
-| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 1.7 | 5 | 1.7 | 3 | 122 s | 401 s |
-| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 4.3 | 4 | 4.3 | 1 | 85 s | 98 s |
-| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 0 | 1 | 0 | 1 | 80 s | 187 s |
-| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 2.3 | 11 | 2 | 4 | 58 s | 166 s |
-| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 0 | 1 | 0 | 1 | 78 s | 155 s |
-| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 2 | 2 | 2 | 2 | 94 s | 134 s |
-| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 1.7 | 4 | 0.3 | 1 | 49 s | 95 s |
-| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 0 | 1 | 0 | 0 | 64 s | 185 s |
-| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 5 | 18 | 2.7 | 6 | 23 s | 38 s |
-| **All ten** | **20** | **48** | **16** | **20** | **782 s** | **1569 s** |
+| Change | Survivors to read, saboteur | Survivors to read, cargo-mutants | Real gaps, saboteur | Real gaps, cargo-mutants |
+| --- | ---: | ---: | ---: | ---: |
+| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 3 | 1 | 3 | 1 |
+| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 1.7 | 5 | 1.7 | 3 |
+| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 4.3 | 4 | 4.3 | 1 |
+| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 0 | 1 | 0 | 1 |
+| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 2.3 | 11 | 2 | 4 |
+| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 0 | 1 | 0 | 1 |
+| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 2 | 2 | 2 | 2 |
+| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 1.7 | 4 | 0.3 | 1 |
+| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 0 | 1 | 0 | 0 |
+| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 5 | 18 | 2.7 | 6 |
+| **All ten** | **20** | **48** | **16** | **20** |
 
 <!-- /bench:summary -->
 

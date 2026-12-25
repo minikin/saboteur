@@ -63,6 +63,15 @@ def coverage_badge(percent):
         for name, rules in themes.items())
 
 
+def minutes():
+    """The time of cargo-mutants and saboteur for the ten changes of the benchmark, as in the README."""
+    sys.path.insert(0, str(HERE.parents[2] / "scripts" / "bench"))
+    import table
+
+    measured = [table.measure(change) for change in json.loads((table.HERE / "results.json").read_text())]
+    return [sum(tools[i]["secs"] for tools in measured) / 60 for i in (1, 0)]
+
+
 def main(runs):
     runs = Path(runs)
     mutants = json.loads((runs / "report.json").read_text())["mutants"]
@@ -70,12 +79,19 @@ def main(runs):
     bug = survivors[0]
     shop = HERE / "shop"
     page = (HERE / "index.html").read_text()
+    rules, ours = minutes()
+    replay = json.loads((runs / "second-report.json").read_text())["timing_ms"]["total"]
     for key, value in {
         "WRITTEN": str(len(mutants)),
         "SURVIVED": str(len(survivors)),
         "CHECK": terminal((runs / "check.txt").read_text(), f'{bug["file"]}:{bug["line"]}: survived'),
         "PASS": terminal((runs / "pass.txt").read_text()),
         "DIFF": diff((shop / "base/checkout.py").read_text(), (shop / "pr/checkout.py").read_text(), bug),
+        "LESS": f"{1 - ours / rules:.0%}",
+        "RULES": f"{rules:.0f}",
+        "OURS": f"{ours:.0f}",
+        "SHARE": f"{ours / rules:.1%}",
+        "SECONDS": f"{replay / 1000:.1f}",
         "BADGE": coverage_badge((runs / "coverage.txt").read_text().strip()),
     }.items():
         page = page.replace("{{" + key + "}}", value)

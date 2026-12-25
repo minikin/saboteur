@@ -49,6 +49,7 @@ cp "$runs/report.json" "$runs/first-report.json"
 cp "$here"/shop/fixed/*.py .
 git commit -q -a -m "test the limits"
 check pass.txt
+cp "$runs/report.json" "$runs/second-report.json"
 mv "$runs/first-report.json" "$runs/report.json"
 
 python3 "$here/build.py" "$runs"

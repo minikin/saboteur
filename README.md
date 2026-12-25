@@ -1,6 +1,10 @@
 # saboteur
 
-Mutation testing for the lines you just changed, with bugs written by an LLM.
+Mutation testing for the lines you just changed, in any language, with bugs written by an LLM.
+
+**Works with any language:** the LLM reads the code and writes the bugs, and one config file names your test commands. There are ready configs for [Python, TypeScript, Go and Rust](examples).
+
+**Fast enough for every task, in half the time of cargo-mutants:** 13 minutes in place of 26 for ten changes in six public Rust projects, without the wait for the LLM. With a wait of 60 seconds for each change, it still takes 36% less time. [See every change](docs/comparison.md#time).
 
 <p align="center">
   <a href="https://crates.io/crates/saboteur"><img src="https://raw.githubusercontent.com/minikin/saboteur/badges/crates.svg" alt="crates.io version"></a>
@@ -13,7 +17,7 @@ Mutation testing for the lines you just changed, with bugs written by an LLM.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/hero-dark.webp">
-    <img src="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/hero-light.webp" alt="saboteur on a small Python shop whose tests cover every line and branch. In the first terminal, 4 of 5 bugs survive the tests. Beside it, the changed function with one of these bugs: an order of exactly 5000 cents is charged shipping. In the second terminal, after four more tests, the same 5 bugs are caught and the verdict is PASS">
+    <img src="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/hero-light.webp" alt="saboteur took 50% less time than cargo-mutants on ten changes in six Rust projects: 13 minutes in place of 26, without the wait for the LLM. Below, saboteur on a small Python shop whose tests cover every line and branch. In the first terminal, 4 of 5 bugs survive the tests. Beside it, the changed function with one of these bugs: an order of exactly 5000 cents is charged shipping. In the second terminal, after four more tests, the same 5 bugs are caught and the verdict is PASS">
   </picture>
 </p>
 
@@ -25,7 +29,22 @@ Mutation testing for the lines you just changed, with bugs written by an LLM.
 
 Coverage tells you which lines your tests run. It does not tell you whether they would notice a bug there. Saboteur checks that: it reads a git diff, asks an LLM for small realistic bugs in the changed lines, and runs your tests against each one. When the tests still pass, the bug survived and the run fails.
 
-It works with any language, any test runner and any LLM. Those are commands in one config file, not code in this tool.
+Your language, test runner and LLM are commands in one config file, not code in this tool. [Add a language](docs/languages.md) shows how to write one.
+
+## Fast on every task, thorough once a week
+
+Mutation testing takes a lot of time, because each bug needs its own build and test run. Saboteur makes a deliberate choice: it tests a few realistic bugs in the lines you just changed. It finds less than a tool that tries everything, and it is fast enough to run all the time.
+
+| | saboteur | cargo-mutants |
+| --- | --- | --- |
+| Languages | Any | Rust |
+| Run it | For every task and every pull request | On a large project, about once a week |
+| It tests | Up to five bugs in the changed lines | Every place where a rule fits, also in the whole project |
+| You get | An answer in half the time, measured on Rust | More missing tests |
+
+In a Rust project, use both: saboteur saves time each day, and cargo-mutants finds what it missed. [The measured numbers](#compared-with-cargo-mutants) are below.
+
+## Two commands
 
 | | `saboteur check` | `saboteur advise` |
 | --- | --- | --- |
@@ -50,8 +69,6 @@ Before the first run that calls an LLM, show me the config, which code goes to w
 You still have to say yes to that run, and to any mutant the agent wants to dismiss. To set it up yourself, read [Install](#install) and [Quick start](#quick-start).
 
 ## Install
-
-Not released yet. These commands work from the first release on.
 
 ```sh
 cargo binstall saboteur          # ready binary, nothing is compiled
@@ -153,6 +170,8 @@ When the code changed after step 2, the bugs no longer fit and the job fails. An
 
 ## Compared with cargo-mutants
 
+Why cargo-mutants? Most projects of saboteur's author are in Rust, and cargo-mutants works only with Rust. So these numbers are from Rust projects. Saboteur works the same way in other languages, but its speed there is not measured.
+
 **Half the time, and less than half the survivors to read.** Measured on ten changes in six public Rust projects, on the changed lines only, with the full test suite:
 
 <!-- bench:overview -->
@@ -160,13 +179,13 @@ When the code changed after step 2, the bugs no longer fit and the job fails. An
 | All ten changes together | cargo-mutants | saboteur | With saboteur |
 | --- | ---: | ---: | ---: |
 | Time to test the change | 26 min | 13 min | **50% less time** |
-| Survivors to read | 48 | 20 | **58% less to read** |
-| Survivors that show another missing test | 20 of 48 | 16 of 20 | **80%** are worth it, not 42% |
-| Missing tests found | 20 | 16 | cargo-mutants finds more |
+| Survivors to read | 48 | 20 | **58% fewer** |
+| Survivors that teach you nothing new | 28 | 4 | **86% fewer** |
+| Missing tests found | 20 | 16 | 4 fewer, the price of the speed |
 
 <!-- /bench:overview -->
 
-A survivor is a bug that no test caught, and each one costs you a look. With cargo-mutants, more than half of them lead nowhere new: they change nothing for a user, or the same test would catch another one too.
+A survivor is a bug that no test caught, and each one costs you a look. Some teach you nothing new: they change nothing for a user, or they point to a missing test that another survivor already showed.
 
 The times are those of a CI run with a committed plan, which never calls the LLM. When the bugs are new, the LLM writes them while the clean code is built and tested. With a wait of 60 seconds in every run, saboteur took 17 min, still 36% less.
 
@@ -190,7 +209,7 @@ Time for each change, without the wait. On one of them saboteur was slower:
 
 <!-- /bench:time -->
 
-The time goes down because saboteur tests up to five bugs for a change, and cargo-mutants tests every place where a rule fits, 28 on average. That is also why cargo-mutants finds more. The two mostly find different gaps: 37 over all runs, and only 7 by both.
+The time goes down because saboteur tests up to five bugs for a change, and cargo-mutants tests every place where a rule fits, 28 on average. That is also why cargo-mutants finds more, 20 missing tests against 16. We accept that on purpose: a check that takes half the time can run on every task. The two mostly find different gaps: 37 over all runs, and only 7 by both.
 
 Classic mutation testing changes code by fixed rules: `<` becomes `<=`, or a function returns a default value. [cargo-mutants](https://crates.io/crates/cargo-mutants) does this well for Rust. It tries every place where a rule fits. An LLM reads the change and writes a few bugs that fit this code. Here is one survivor of each from [the same change in zoxide](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c), and no test noticed either:
 
@@ -203,7 +222,7 @@ Classic mutation testing changes code by fixed rules: `<` becomes `<=`, or a fun
 - **Missing tests:** a survivor that changes nothing for a user does not count, and survivors that one test would catch count once. Claude judged them without knowing which tool made the edit, and no person has checked it.
 - **A `PASS` is not a proof:** on three changes the tests caught every bug that saboteur wrote, and on two of these cargo-mutants still found a gap.
 
-For Rust, a good mix is saboteur on every pull request, and cargo-mutants now and then for a full sweep. [How it was measured](docs/comparison.md) has the numbers of every change, what each tool found, the limits, and other tools.
+[How it was measured](docs/comparison.md) has the numbers of every change, what each tool found, the limits, and other tools.
 
 ## Find gaps in your tests
 
