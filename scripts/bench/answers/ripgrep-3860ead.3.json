@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "            if submatch_end > 0 && remaining[submatch_end - 1].end > end {",
+   "replace": "            if submatch_end > 0 && remaining[submatch_end - 1].end >= end {",
+   "rationale": "A submatch ending exactly at a line boundary is wrongly treated as crossing it, merging or dropping match messages."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "                m.start -= start;\n                m.end -= start;\n",
+   "replace": "                m.start -= start;\n                m.end -= start.min(m.start);\n",
+   "rationale": "Submatch end offsets are rebased incorrectly for later line groups when the relative start is smaller than the group start."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "                absolute_offset: mat.absolute_byte_offset() + start as u64,",
+   "replace": "                absolute_offset: mat.absolute_byte_offset(),",
+   "rationale": "Every split match message reports the offset of the first line instead of its own group."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "            line_number = mat.line_number().map(|n| n + line_index as u64 + 1);",
+   "replace": "            line_number = line_number.map(|n| n + 1);",
+   "rationale": "After a multi-line group, the next line number advances by only one rather than by the number of lines consumed."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "            submatch_end = 0;\n            start = end;\n",
+   "replace": "            start = end;\n",
+   "rationale": "The submatch index is not reset after splitting, so later groups take the wrong number of submatches or go out of bounds."
+  }
+ ]
+}

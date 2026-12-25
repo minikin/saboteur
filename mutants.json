@@ -4,41 +4,41 @@
   "generator": "claude-sonnet-5-6",
   "files": {
     "src/repo.rs": {
-      "key": "03dfb7d8147c56a9646a1e52a9fb87138144f6618204f976a23ccbc4618474f1",
+      "key": "2fde1a1e9755765fad4d7260d4a3c1748c650e0784860677b19aa852f6c16b28",
       "mutants": [
         {
           "file": "src/repo.rs",
-          "search": "if meanings.iter().all(|(_, other)| *other == named) {",
-          "replace": "if meanings.iter().any(|(_, other)| *other == named) {",
-          "rationale": "An ambiguous name is accepted as long as one of its meanings matches the commit git chose.",
+          "search": "        if meanings.is_empty() {\n",
+          "replace": "        if meanings.is_empty() && !steps.is_empty() {\n",
+          "rationale": "A name with no known meaning and no steps, such as @{-1}, is accepted because all() on an empty list is true.",
           "open": false
         },
         {
           "file": "src/repo.rs",
-          "search": "let name = rev.split(['~', '^', ':']).next().unwrap_or_default();",
-          "replace": "let name = rev.split(['~', ':']).next().unwrap_or_default();",
-          "rationale": "An expression such as `main^` keeps the caret in the name, so the ambiguity of `main` is no longer detected.",
+          "search": "        if !steps.chars().all(|c| \"~^0123456789\".contains(c)) {",
+          "replace": "        if !steps.chars().all(|c| \"~^0123456789{}\".contains(c)) {",
+          "rationale": "Suffixes with braces such as ^{} get through the check on what may follow the name.",
           "open": false
         },
         {
           "file": "src/repo.rs",
-          "search": "Ok(found.filter(|full| names.contains(full)).collect())",
-          "replace": "Ok(found.filter(|full| !full.is_empty()).collect())",
-          "rationale": "Refs that only lie below a pattern are counted as existing names.",
+          "search": "            \"@\" | \"HEAD\" => line(",
+          "replace": "            \"HEAD\" => line(",
+          "rationale": "The @ alias is no longer resolved as HEAD, so it is treated as an unknown name.",
           "open": false
         },
         {
           "file": "src/repo.rs",
-          "search": "let hash = name.rsplit(\"-g\").next().unwrap_or_default();",
-          "replace": "let hash = name.split(\"-g\").next().unwrap_or_default();",
-          "rationale": "For a `git describe` name the tag part is disambiguated instead of the trailing hash.",
+          "search": "                format!(\"refs/remotes/{name}\"),\n                format!(\"refs/remotes/{name}/HEAD\"),\n",
+          "replace": "                format!(\"refs/remotes/{name}\"),\n",
+          "rationale": "A remote's HEAD is no longer counted as a meaning of the remote name, so ambiguity or a valid remote name is missed.",
           "open": false
         },
         {
           "file": "src/repo.rs",
-          "search": "return if exists { Ok(commit) } else { Err(unknown()) };",
-          "replace": "return if exists || !commit.is_empty() { Ok(commit) } else { Err(unknown()) };",
-          "rationale": "A full ref name that does not exist is accepted when git resolved it to something else, such as a tag with that name.",
+          "search": "            let hash = name.rsplit(\"-g\").next().unwrap_or_default();",
+          "replace": "            let hash = name.split(\"-g\").next().unwrap_or_default();",
+          "rationale": "For a git describe name the tag part is looked up instead of the trailing hash.",
           "open": false
         }
       ]

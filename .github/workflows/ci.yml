@@ -39,6 +39,15 @@ jobs:
         with:
           tool: just,cargo-nextest,cargo-llvm-cov,cargo-crap
       - run: just crap
+      # For the badges in the README, see badges.yml.
+      - if: github.event_name == 'push'
+        run: |
+          mkdir badges
+          cargo crap --lcov target/lcov.info --threshold 15 --exclude 'fuzz/**' --format shields > badges/crap.json
+          awk -F: '/^LF:/ { all += $2 } /^LH:/ { hit += $2 } END { printf "%.1f\n", 100 * hit / all }' target/lcov.info > badges/coverage.txt
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with: { name: badges, path: badges }
 
   # Replays the mutants committed in mutants.json. No LLM and no secret is involved.
   # When the code changed after `just mutants`, the plan does not fit and the job fails.

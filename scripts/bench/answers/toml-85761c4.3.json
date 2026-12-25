@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "is_valid &= ensure_dec_uint(&mut value, raw, true, \"invalid fraction\", error);",
+   "replace": "is_valid &= ensure_dec_uint(&mut value, raw, false, \"invalid fraction\", error);",
+   "rationale": "Fractions with a leading zero such as 1.05 are wrongly rejected."
+  },
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "        if ensure_float(value, raw, error) {",
+   "replace": "        if ensure_float(raw.as_str(), raw, error) {",
+   "rationale": "Float validation checks the whole raw text including any sign instead of the unsigned value, so signed floats are rejected."
+  },
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "        if ensure_no_leading_zero(value, raw, error) {\n            return decode_float_or_integer(stream, raw, kind, output, error);",
+   "replace": "        if ensure_no_leading_zero(stream, raw, error) {\n            return decode_float_or_integer(stream, raw, kind, output, error);",
+   "rationale": "Signed integers with a leading zero such as -01 pass because the check sees the sign first."
+  },
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "        is_valid = false;\n        value\n    } else {",
+   "replace": "        value\n    } else {",
+   "rationale": "A sign after a radix prefix no longer marks the value invalid, so decoding proceeds on it."
+  },
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "            is_valid = false;\n        }\n        _ => {}",
+   "replace": "        }\n        _ => {}",
+   "rationale": "An unexpected leading zero is reported but the value is still treated as valid."
+  }
+ ]
+}

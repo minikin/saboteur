@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/printer.rs",
+   "search": "                    if line_width > max_width {\n                        if let Some(whitespace) = last_whitespace.take() {",
+   "replace": "                    if line_width >= max_width {\n                        if let Some(whitespace) = last_whitespace.take() {",
+   "rationale": "A line that exactly fills the width is wrapped too early."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                            line_width = width_after_whitespace;\n",
+   "replace": "                            line_width = cw;\n",
+   "rationale": "After breaking at whitespace, the width of the carried-over word is forgotten except for the current grapheme."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                            skip_whitespace = graphemes_after_whitespace == 0;\n",
+   "replace": "                            skip_whitespace = false;\n",
+   "rationale": "Whitespace following a break at whitespace is counted in the width of the new line although it is not printed."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                    if is_whitespace {\n                        last_whitespace = Some(index);\n                        width_after_whitespace = 0;\n                        graphemes_after_whitespace = 0;",
+   "replace": "                    if is_whitespace {\n                        last_whitespace = Some(index);\n                        graphemes_after_whitespace = 0;",
+   "rationale": "The width after the last whitespace accumulates across words, so the carried-over width is too large."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                                    current_width = 0;\n                                    skip_whitespace = word_wrap;\n",
+   "replace": "                                    current_width = 0;\n                                    skip_whitespace = false;\n",
+   "rationale": "Leading whitespace on a continuation line is printed in word-wrap mode."
+  }
+ ]
+}

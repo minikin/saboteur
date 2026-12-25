@@ -1,0 +1,18 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "        b'.' => {\n            let kind = ScalarKind::Float;\n            let stream = raw.as_str();\n            if ensure_float(stream, raw, error) {\n                decode_float_or_integer(stream, raw, kind, output, error)\n            } else {\n                kind\n            }\n        }\n        b't' | b'T' => {",
+   "replace": "        b'.' => {\n            let kind = ScalarKind::Float;\n            let stream = raw.as_str();\n            if !ensure_float(stream, raw, error) {\n                decode_float_or_integer(stream, raw, kind, output, error)\n            } else {\n                kind\n            }\n        }\n        b't' | b'T' => {",
+   "rationale": "The validity check is inverted for unsigned values starting with a dot, so invalid floats are decoded into the output."
+  },
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "            if ensure_float(stream, raw, error) {\n                decode_float_or_integer(stream, raw, kind, output, error)\n            } else {\n                kind\n            }\n        }\n        b'i' | b'I' => {\n            const SYMBOL: &str = \"inf\";\n            let kind = ScalarKind::Float;\n            if value != SYMBOL {",
+   "replace": "            if ensure_float(stream, raw, error) {\n                decode_float_or_integer(stream, raw, kind, output, error)\n            } else {\n                ScalarKind::String\n            }\n        }\n        b'i' | b'I' => {\n            const SYMBOL: &str = \"inf\";\n            let kind = ScalarKind::Float;\n            if value != SYMBOL {",
+   "rationale": "A signed value starting with a dot that fails validation falls back to the wrong scalar kind."
+  }
+ ]
+}

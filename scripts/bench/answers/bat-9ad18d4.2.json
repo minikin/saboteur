@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/printer.rs",
+   "search": "                    if skip_whitespace && is_whitespace {\n                        index += 1;\n                        continue;",
+   "replace": "                    if skip_whitespace && is_whitespace {\n                        continue;",
+   "rationale": "Skipped whitespace no longer advances the grapheme index, so later break positions are shifted."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                    if line_width > max_width {\n                        if let Some(whitespace) = last_whitespace.take() {",
+   "replace": "                    if line_width >= max_width {\n                        if let Some(whitespace) = last_whitespace.take() {",
+   "rationale": "A line that exactly fills the width is wrapped too early."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                        if let Some(whitespace) = last_whitespace.take() {",
+   "replace": "                        if let Some(whitespace) = last_whitespace {",
+   "rationale": "A used whitespace break point is not cleared and can be reused for a later overflow."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                            line_width = width_after_whitespace;",
+   "replace": "                            line_width = 0;",
+   "rationale": "The width of the word carried to the new line is lost, so that line can overflow."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                                    skip_whitespace = word_wrap;",
+   "replace": "                                    skip_whitespace = false;",
+   "rationale": "Whitespace at the start of a wrapped visual line is printed in word-wrap mode."
+  }
+ ]
+}

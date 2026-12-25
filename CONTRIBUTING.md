@@ -23,6 +23,12 @@ No access to an LLM? Open the pull request anyway, and a maintainer runs these s
 
 `scripts/compare REPO BASE..HEAD` runs saboteur and cargo-mutants on one change of a Rust repository and adds a row to `compare-results/results.md`. A pull request number works in place of the range.
 
+The table in the README comes from `scripts/bench/`. `run.py REPOS OUT` measures the ten changes again, and `table.py` writes the tables from `results.json`. Read the survivors of a new run and put your judgement of each one into `results.json`, with the reason.
+
+## Pictures
+
+`.github/assets/hero/render.sh` draws the picture at the top of the README from real runs. Run it when the output of `check` changes. `.github/assets/make-link-buttons.py` draws the link buttons, and the workflow `badges.yml` draws the badges.
+
 ## Tests
 
 `tests/check.rs` runs the binary on a small shell project with a scripted generator. Add a test there for every new verdict or failure. Rules on lines, plans and verdicts also have `proptest` properties next to the code. No test needs a real LLM.

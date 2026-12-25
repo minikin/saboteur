@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "let max_seq_double_quotes = if is_ml { 2 } else { 0 };",
+   "replace": "let max_seq_double_quotes = if is_ml { 3 } else { 0 };",
+   "rationale": "Off-by-one lets three consecutive quotes go unescaped in a multiline basic string, ending it early."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "let newline_prefix = newline && is_ml;",
+   "replace": "let newline_prefix = newline;",
+   "rationale": "Single-line strings containing a newline would get a raw line break after the opening delimiter."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "            encoding: Encoding::BasicString,\n            subset: self.metrics.subset,",
+   "replace": "            encoding: Encoding::BasicString,\n            subset: true,",
+   "rationale": "Basic strings are always treated as needing no escaping, so quotes and control characters are written raw."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "                    } else {\n                        seq_double_quotes = 0;\n                    }",
+   "replace": "                    } else {\n                    }",
+   "rationale": "The consecutive-quote counter is no longer reset, so non-adjacent quotes are counted together and escaped unnecessarily."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "c if c <= 0x1f || c == 0x7f => {",
+   "replace": "c if c < 0x1f || c == 0x7f => {",
+   "rationale": "Boundary error writes the U+001F control character raw instead of escaping it."
+  }
+ ]
+}

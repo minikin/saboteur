@@ -101,12 +101,14 @@ fn local(
 #[test]
 fn links_to_this_repository_work() {
     let markdown = Regex::new(r"\]\(([^)\s]+)\)").unwrap();
-    let bare = Regex::new(r"https://raw\.githubusercontent\.com/[^\s)]+").unwrap();
+    let html = Regex::new(r#"(?:href|src|srcset)="([^"]+)""#).unwrap();
+    let bare = Regex::new(r#"https://raw\.githubusercontent\.com/[^\s)"]+"#).unwrap();
     let mut checked = 0;
     for page in pages() {
         let text = read(&page);
         let links = markdown
             .captures_iter(&text)
+            .chain(html.captures_iter(&text))
             .map(|c| c.get(1).unwrap().as_str())
             .chain(bare.find_iter(&text).map(|m| m.as_str()));
         for link in links {

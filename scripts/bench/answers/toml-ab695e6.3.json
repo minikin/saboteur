@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "Sonnet 5.6",
+ "mutants": [
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "let newline_prefix = newline && is_ml;",
+   "replace": "let newline_prefix = newline || is_ml;",
+   "rationale": "Adds a leading newline after the delimiter in cases that should not have one."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "let max_seq_double_quotes = if is_ml { 2 } else { 0 };",
+   "replace": "let max_seq_double_quotes = if is_ml { 3 } else { 0 };",
+   "rationale": "Off-by-one lets three consecutive quotes go unescaped in a multiline basic string."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "c if c <= 0x1f || c == 0x7f => {",
+   "replace": "c if c <= 0x1f => {",
+   "rationale": "The DEL control character is no longer escaped."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "encoding: Encoding::MlBasicString,\n            subset: self.metrics.subset,",
+   "replace": "encoding: Encoding::MlBasicString,\n            subset: true,",
+   "rationale": "Multiline basic strings take the raw fast path and skip all escaping."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "let subset = false;",
+   "replace": "let subset = true;",
+   "rationale": "Quoted keys are written without escaping."
+  }
+ ]
+}
