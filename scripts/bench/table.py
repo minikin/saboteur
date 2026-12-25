@@ -73,21 +73,26 @@ def build(changes):
     def minutes(sums):
         return f"{sums['secs'] / 60:.0f} min"
 
-    def useful(sums):
-        return f"{number(sums['gaps'])} of {number(sums['survivors'])}"
+    def repeats(sums):
+        return sums["survivors"] - sums["gaps"]
 
     ours, theirs = total
-    fewer = 1 - ours["survivors"] / theirs["survivors"]
     overview = [
         ["Time to test the change", minutes(theirs), minutes(ours), f"**{saved(ours, theirs)} less time**"],
-        ["Survivors to read", number(theirs["survivors"]), number(ours["survivors"]), f"**{fewer:.0%} less to read**"],
-        ["Survivors that show another missing test", useful(theirs), useful(ours),
-         f"**{ours['gaps'] / ours['survivors']:.0%}** are worth it, not {theirs['gaps'] / theirs['survivors']:.0%}"],
-        ["Missing tests found", number(theirs["gaps"]), number(ours["gaps"]), "cargo-mutants finds more"],
+        ["Survivors to read", number(theirs["survivors"]), number(ours["survivors"]),
+         f"**{1 - ours['survivors'] / theirs['survivors']:.0%} fewer**"],
+        ["Survivors that teach you nothing new", number(repeats(theirs)), number(repeats(ours)),
+         f"**{1 - repeats(ours) / repeats(theirs):.0%} fewer**"],
+        ["Missing tests found", number(theirs["gaps"]), number(ours["gaps"]), f"{number(theirs['gaps'] - ours['gaps'])} fewer, the price of the speed"],
     ]
     times = [
         [row[0], *cells(t, o, ["secs"]), saved(o, t)] for row, (_, o, t) in zip(rows(["secs"]), measured)
     ] + [["**All ten**", *(f"**{cell}**" for cell in (*cells(theirs, ours, ["secs"]), saved(ours, theirs)))]]
+
+    waits = [change["wait_60_secs"] for change in changes]
+    waited = [
+        [*row, f"{wait:.0f} s", saved({"secs": wait}, t)] for row, wait, (_, _, t) in zip(times, waits, measured)
+    ] + [[*times[-1], f"**{sum(waits):.0f} s**", f"**{saved({'secs': sum(waits)}, theirs)}**"]]
 
     def header(*names):
         return ["Change", *(f"{name}, {tool}" for name in names for tool in ("saboteur", "cargo-mutants"))]
@@ -95,7 +100,8 @@ def build(changes):
     return {
         "overview": table(["All ten changes together", "cargo-mutants", "saboteur", "With saboteur"], overview),
         "time": table(["Change", "cargo-mutants", "saboteur", "Time saved"], times),
-        "summary": table(header("Survivors to read", "Real gaps", "Time"), rows(["survivors", "gaps", "secs"])),
+        "wait": table(["Change", "cargo-mutants", "saboteur", "Time saved", "saboteur, LLM takes 60 s", "Time saved"], waited),
+        "summary": table(header("Survivors to read", "Real gaps"), rows(["survivors", "gaps"])),
         "mutants": table(header("Mutants", "Survivors", "Real survivors"), rows(["mutants", "survivors", "real"])),
     }
 
