@@ -14,10 +14,16 @@ fn read(report: &[u8]) -> Option<Vec<String>> {
     let mut failed = Vec::new();
     // The test case that is open now and has no failure yet.
     let mut current = None;
+    let mut suite = None;
     loop {
         buffer.clear();
         match reader.read_event_into(&mut buffer).ok()? {
-            Event::Start(tag) if tag.local_name().as_ref() == "testcase" => current = name(&tag),
+            Event::Start(tag) if tag.local_name().as_ref() == "testsuite" => {
+                suite = value(&tag, "name");
+            },
+            Event::Start(tag) if tag.local_name().as_ref() == "testcase" => {
+                current = name(&tag, suite.as_deref());
+            },
             Event::End(tag) if tag.local_name().as_ref() == "testcase" => current = None,
             Event::Start(tag) | Event::Empty(tag)
                 if matches!(tag.local_name().as_ref(), "failure" | "error") =>
@@ -30,26 +36,44 @@ fn read(report: &[u8]) -> Option<Vec<String>> {
     }
 }
 
-fn name(tag: &BytesStart<'_>) -> Option<String> {
-    let value = |key: &str| {
-        let found = tag.try_get_attribute(key).ok()??;
-        Some(
-            found
-                .normalized_value(XmlVersion::Implicit1_0)
-                .ok()?
-                .into_owned(),
-        )
-    };
-    let name = value("name")?;
-    match value("classname") {
-        Some(class) if !class.is_empty() => Some(format!("{class}::{name}")),
-        _ => Some(name),
-    }
+/// Two suites can have a test of the same class and name. The class often names the suite already.
+fn name(
+    tag: &BytesStart<'_>,
+    suite: Option<&str>,
+) -> Option<String> {
+    let name = value(tag, "name")?;
+    let class = value(tag, "classname").unwrap_or_default();
+    let suite = suite.filter(|suite| !class.starts_with(suite));
+    let parts = [suite.unwrap_or_default(), &class, &name];
+    let parts: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    Some(parts.join("::"))
+}
+
+fn value(
+    tag: &BytesStart<'_>,
+    key: &str,
+) -> Option<String> {
+    let found = tag.try_get_attribute(key).ok()??;
+    let text = found.normalized_value(XmlVersion::Implicit1_0).ok()?;
+    Some(text.into_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_class_that_starts_with_its_suite_names_it_once() {
+        let named = |suite: &str| {
+            let case = r#"<testcase classname="shop.Cart" name="adds"><failure/></testcase>"#;
+            let report = format!(r#"<testsuite name="{suite}">{case}</testsuite>"#);
+            failed_tests(report.as_bytes())
+        };
+        for suite in ["shop", "shop.Cart"] {
+            assert_eq!(named(suite), ["shop.Cart::adds"]);
+        }
+        assert_eq!(named("linux"), ["linux::shop.Cart::adds"]);
+    }
 
     #[test]
     fn only_failed_tests_are_named_and_each_one_once() {
@@ -61,7 +85,7 @@ mod tests {
             <testcase name="prints"><system-out><![CDATA[<testcase name="fake"><failure/>]]></system-out></testcase>
             <error message="not inside a test"/>
             </testsuite></testsuites>"#;
-        assert_eq!(failed_tests(report), ["a.b::says <no>", "breaks"]);
+        assert_eq!(failed_tests(report), ["s::a.b::says <no>", "s::breaks"]);
     }
 
     #[test]

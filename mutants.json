@@ -3,42 +3,221 @@
   "kind": "check",
   "generator": "claude-sonnet-5-6",
   "files": {
-    "src/repo.rs": {
-      "key": "2fde1a1e9755765fad4d7260d4a3c1748c650e0784860677b19aa852f6c16b28",
+    "src/config.rs": {
+      "key": "21cd02bd5a47d1961803d482d2a99726439f45bac61e6374ae8fd42d8cb34102",
       "mutants": [
         {
-          "file": "src/repo.rs",
-          "search": "        if meanings.is_empty() {\n",
-          "replace": "        if meanings.is_empty() && !steps.is_empty() {\n",
-          "rationale": "A name with no known meaning and no steps, such as @{-1}, is accepted because all() on an empty list is true.",
+          "file": "src/config.rs",
+          "search": "self.language == Some(Language::Rust)\n",
+          "replace": "self.language == Some(Language::Rust) || self.language.is_none()\n",
+          "rationale": "A target without a configured language is wrongly treated as Rust.",
+          "open": false
+        }
+      ]
+    },
+    "src/crew.rs": {
+      "key": "c175a35577139c781d739cd75045af5089b741174d0709cca65ef3b74e448adc",
+      "mutants": [
+        {
+          "file": "src/crew.rs",
+          "search": "let outcome = outcome.and_then(|()| self.workers.iter_mut().try_for_each(Worker::clean));",
+          "replace": "let outcome = outcome.and_then(|()| self.workers.iter_mut().take(1).try_for_each(Worker::clean));",
+          "rationale": "Only the first worker is cleaned after testing, so other clones can keep mutated files for later clean runs.",
+          "open": false
+        }
+      ]
+    },
+    "src/engine.rs": {
+      "key": "37ebe4f4aa83ca6c084bcd1ee2f0e60bcf6f05a451aababff2e9e8142308f7a6",
+      "mutants": [
+        {
+          "file": "src/engine.rs",
+          "search": "        self.beside = beside;\n        result\n",
+          "replace": "        result\n",
+          "rationale": "The files taken out for the concurrent proof are never restored, so the later check for untested targets sees none.",
           "open": false
         },
         {
-          "file": "src/repo.rs",
-          "search": "        if !steps.chars().all(|c| \"~^0123456789\".contains(c)) {",
-          "replace": "        if !steps.chars().all(|c| \"~^0123456789{}\".contains(c)) {",
-          "rationale": "Suffixes with braces such as ^{} get through the check on what may follow the name.",
+          "file": "src/engine.rs",
+          "search": "let harmless = same_code && !change.changes_mode();",
+          "replace": "let harmless = same_code;",
+          "rationale": "A file whose mode changed but whose code did not is wrongly treated as harmless.",
           "open": false
         },
         {
-          "file": "src/repo.rs",
-          "search": "            \"@\" | \"HEAD\" => line(",
-          "replace": "            \"HEAD\" => line(",
-          "rationale": "The @ alias is no longer resolved as HEAD, so it is treated as an unknown name.",
+          "file": "src/engine.rs",
+          "search": "first.set_up(self.subjects.iter().chain(&self.beside), deadline)?;",
+          "replace": "first.set_up(self.subjects.iter(), deadline)?;",
+          "rationale": "The first worker is no longer set up for targets that only have files without a mutable line.",
           "open": false
         },
         {
-          "file": "src/repo.rs",
-          "search": "                format!(\"refs/remotes/{name}\"),\n                format!(\"refs/remotes/{name}/HEAD\"),\n",
-          "replace": "                format!(\"refs/remotes/{name}\"),\n",
-          "rationale": "A remote's HEAD is no longer counted as a meaning of the remote name, so ambiguity or a valid remote name is missed.",
+          "file": "src/engine.rs",
+          "search": "if in_text.is_some() || target.normalize.is_none() || touched.is_empty() {",
+          "replace": "if in_text.is_some() || target.normalize.is_none() {",
+          "rationale": "A change made only of blank lines in a normalize-only target no longer marks the neighbouring code as touched.",
           "open": false
         },
         {
-          "file": "src/repo.rs",
-          "search": "            let hash = name.rsplit(\"-g\").next().unwrap_or_default();",
-          "replace": "            let hash = name.split(\"-g\").next().unwrap_or_default();",
-          "rationale": "For a git describe name the tag part is looked up instead of the trailing hash.",
+          "file": "src/engine.rs",
+          "search": "!applied(&saved).is_some_and(can_test) && self.move_survivor(&saved, true);",
+          "replace": "!applied(&saved).is_some() && self.move_survivor(&saved, true);",
+          "rationale": "A survivor whose text still stands only on unchanged lines is no longer copied to the changed file its code moved to.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "request.asks_for_gone = !any_added || request.batch.iter().any(added);",
+          "replace": "request.asks_for_gone = request.batch.iter().any(added);",
+          "rationale": "When no request contains a new file, no request asks about the survivors of gone files.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "waiting.retain(|m| m.open && !self.move_survivor(m, false));",
+          "replace": "waiting.retain(|m| m.open && !self.move_survivor(m, true));",
+          "rationale": "A survivor of a renamed file whose code lands on unchanged lines is no longer moved to the new file.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "                    || plan::apply(&m.mutant, &text, &hidden).is_ok()\n",
+          "replace": "",
+          "rationale": "A survivor whose text still stands in a restored file is wrongly moved to the same text in another file.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "for subject in first.chain(beside) {\n        worker.prove(subject)?;",
+          "replace": "for subject in first.chain(beside.iter().take(0)) {\n        worker.prove(subject)?;",
+          "rationale": "The subjects beside the targets are never proven on clean code.",
+          "open": false
+        }
+      ]
+    },
+    "src/junit.rs": {
+      "key": "74acb922c5af632ca17ed2af330fc7ad9c986368fa21c37aadeed7f038b8a432",
+      "mutants": [
+        {
+          "file": "src/junit.rs",
+          "search": "let suite = suite.filter(|suite| !class.starts_with(suite));",
+          "replace": "let suite = suite.filter(|suite| class != *suite);",
+          "rationale": "The suite name is repeated when the class only begins with it rather than equalling it.",
+          "open": false
+        }
+      ]
+    },
+    "src/lines.rs": {
+      "key": "1573a25f4e3e04b0fff4bf17f64576d8edd57f99106ea056dfa4e9e9991962a8",
+      "mutants": [
+        {
+          "file": "src/lines.rs",
+          "search": "if !has_code && old_numbers[before].iter().any(counts) {",
+          "replace": "if !has_code && old_numbers[before].iter().all(counts) {",
+          "rationale": "A removed blank range counts only if all its lines were in a string, and an empty old range now counts vacuously.",
+          "open": false
+        }
+      ]
+    },
+    "src/plan.rs": {
+      "key": "2329b802bc178488b6d903ff544cb47cc73ca4c9b5f306fe66d13c81ddbdad11",
+      "mutants": [
+        {
+          "file": "src/plan.rs",
+          "search": "Some(known) => known.open = true,",
+          "replace": "Some(known) => known.open = saved.open,",
+          "rationale": "A known mutant takes the incoming open flag instead of being marked open as a survivor.",
+          "open": false
+        }
+      ]
+    },
+    "src/rust_lang.rs": {
+      "key": "e2c496a38944f34a43bae0abec2b0289c2ee626d7497d9dbd630610bcdec6df9",
+      "mutants": [
+        {
+          "file": "src/rust_lang.rs",
+          "search": "other => lines.extend(other.span().start().line + 1..=other.span().end().line),",
+          "replace": "other => lines.extend(other.span().start().line..=other.span().end().line),",
+          "rationale": "Off by one: the line where a token starts is wrongly reported as beginning inside a string.",
+          "open": false
+        },
+        {
+          "file": "src/rust_lang.rs",
+          "search": "summary.lines().skip(1).filter_map(name)",
+          "replace": "summary.lines().skip(2).filter_map(name)",
+          "rationale": "Off by one: the first failed test line in the nextest summary is dropped.",
+          "open": false
+        },
+        {
+          "file": "src/rust_lang.rs",
+          "search": ".any(|word| state.contains(word));",
+          "replace": ".any(|word| state.starts_with(word));",
+          "rationale": "Retried tests with a state such as \"TRY 2 FAIL\" are no longer counted as failed.",
+          "open": false
+        },
+        {
+          "file": "src/rust_lang.rs",
+          "search": "(line.ends_with(\" test\") || line.ends_with(\" tests\"))",
+          "replace": "line.ends_with(\" tests\")",
+          "rationale": "A test program with exactly one test is not counted, so later failures get the wrong program.",
+          "open": false
+        }
+      ]
+    },
+    "src/summary.rs": {
+      "key": "051f17d43e4a9f639179152a71522ab21127f7708d62fe1213e83faead18e165",
+      "mutants": []
+    },
+    "src/worker.rs": {
+      "key": "d177625008600eb957ccbcec9cfce020f1276c06a36d6acfda25b99ac162de19",
+      "mutants": [
+        {
+          "file": "src/worker.rs",
+          "search": "                if ran {\n                    self.tested.insert(subject.target);\n                }",
+          "replace": "                let _ = ran;\n                self.tested.insert(subject.target);",
+          "rationale": "A target counts as tested even when no test ran on the clean code.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "for subject in subjects.filter(|s| !s.is_deleted()) {",
+          "replace": "for subject in subjects {",
+          "rationale": "Deleted files are no longer skipped, so set_up tries to read an empty path and fails.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": ".is_some_and(|m| m.path != subject.path)",
+          "replace": ".is_some_and(|m| m.path == subject.path)",
+          "rationale": "A mutant left in another file is no longer restored before the next one is written, so two mutants are live at once.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "if seconds(changed()?) <= last {",
+          "replace": "if seconds(changed()?) < last {",
+          "rationale": "A write within the same second as the previous version keeps that second, so caches can reuse stale output.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "                result.flaky = true;\n                *outcome = Outcome::Passed;",
+          "replace": "                *outcome = Outcome::Passed;",
+          "rationale": "Three failures with no test failing twice are counted as survived but no longer reported as flaky.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "before.is_empty() && now.is_empty() || now",
+          "replace": "before.is_empty() || now.is_empty() || now",
+          "rationale": "A failure with names and one without any name are wrongly treated as the same failure.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "let shared = |key: &str| self.alone.is_some() || rust_lang",
+          "replace": "let shared = |key: &str| self.alone.is_some() && rust_lang",
+          "rationale": "A single worker no longer overrides a user-shared build folder, and parallel workers override only shared ones.",
           "open": false
         }
       ]

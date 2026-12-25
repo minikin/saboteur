@@ -284,7 +284,11 @@ impl Target {
             .is_some_and(|local| patterns.iter().any(|p| p.matches(local)))
     }
 
-    fn local<'p>(
+    pub fn is_rust(&self) -> bool {
+        self.language == Some(Language::Rust)
+    }
+
+    pub fn local<'p>(
         &self,
         path: &'p str,
     ) -> Option<&'p str> {

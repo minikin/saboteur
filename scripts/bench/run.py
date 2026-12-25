@@ -37,7 +37,7 @@ command = [{answer}]
 name = "rust"
 language = "rust"
 include = ["**/*.rs"]
-env = {{ CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_TEST_DEBUG = "0" }}
+env = {{ CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_TEST_DEBUG = "0", CARGO_ENCODED_RUSTFLAGS = "--cap-lints=warn" }}
 check = ["cargo", "test", "--workspace", "--no-run"]
 check_rejects = '(?m)^error(\\[E\\d+\\])?[^\\n]*\\n[^\\n]*--> [^\\n]*\\.rs:\\d'
 test = [["cargo", "test", "--workspace"]]

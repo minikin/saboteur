@@ -117,7 +117,8 @@ name = "rust"
 language = "rust"
 include = ["src/**/*.rs", "crates/*/src/**/*.rs"]
 tests = ["tests/**/*.rs", "crates/*/tests/**/*.rs"]
-env = { CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_TEST_DEBUG = "0" }
+# Denied warnings must not reject mutants. This replaces `rustflags` of the Cargo config.
+env = { CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_TEST_DEBUG = "0", CARGO_ENCODED_RUSTFLAGS = "--cap-lints=warn" }
 check = ["cargo", "nextest", "run", "--workspace", "--no-run"]
 # Keep `^`. Without it, a warning about `std::error::Error` can hide a linker error.
 check_rejects = '(?m)^(\x1b\[[0-9;]*m)*error(\[E\d+\])?[^\n]*\n[^\n]*--> [^\n]*\.rs:\d'
@@ -207,7 +208,7 @@ A kill needs two failures of the same test command. After the first survivor one
 
 For `timed_out`, add a test that fails fast on the mutant and runs before the one that hangs.
 
-`flaky: true` in the report means that the tests failed once and passed once. Find the flaky test and tell the person.
+`flaky: true` in the report means that a test failed once and did not fail again. Find the flaky test and tell the person.
 
 If no input shows a difference, the mutant changes nothing. The verdict stays `SURVIVORS`. Give its `id` and your reason to the person, who can [dismiss it](https://github.com/minikin/saboteur/blob/main/docs/dismissals.md).
 

@@ -21,6 +21,7 @@ use crate::rust_lang;
 use crate::stop::{Failure, Result, Stage, Stop, internal};
 
 /// A changed production file.
+#[derive(Default)]
 pub struct Subject {
     pub path: String,
     pub local: String,
@@ -34,6 +35,20 @@ pub struct Subject {
     pub new_mode: Option<(String, String)>,
     pub hidden: Lines,
     pub head_key: String,
+}
+
+impl Subject {
+    /// Stands for a file that is gone. A command that needs a file has no value for it, and is left out.
+    pub fn deleted(target: usize) -> Self {
+        Self {
+            target,
+            ..Self::default()
+        }
+    }
+
+    fn is_deleted(&self) -> bool {
+        self.path.is_empty()
+    }
 }
 
 /// Clean runs and mutants have separate limits, so a slow clean run takes nothing from the mutants.
@@ -72,6 +87,16 @@ pub struct Worker {
     checked: BTreeSet<Key>,
     /// Test commands that pass on the clean code, and how long they took.
     tests: BTreeMap<Key, Duration>,
+    /// Targets with a test that ran and passed on the clean code.
+    tested: BTreeSet<usize>,
+    /// The file that holds a mutant now, and what belongs into it.
+    mutated: Option<Mutated>,
+}
+
+struct Mutated {
+    path: String,
+    target: usize,
+    clean_text: String,
 }
 
 pub fn left(deadline: Instant) -> Duration {
@@ -116,16 +141,18 @@ impl Worker {
             clock,
             checked: BTreeSet::new(),
             tests: BTreeMap::new(),
+            tested: BTreeSet::new(),
+            mutated: None,
         })
     }
 
     /// Run the setup commands, then make sure the clone holds the text we are going to mutate.
-    pub fn set_up(
+    pub fn set_up<'a>(
         &self,
-        subjects: &[Subject],
+        subjects: impl Iterator<Item = &'a Subject> + Clone,
         deadline: Instant,
     ) -> Result<()> {
-        let used: BTreeSet<usize> = subjects.iter().map(|s| s.target).collect();
+        let used: BTreeSet<usize> = subjects.clone().map(|s| s.target).collect();
         for index in used {
             let target = &self.config.targets[index];
             let root = self.workspace.root.join(&target.root);
@@ -136,7 +163,7 @@ impl Worker {
         }
         self.workspace.keep(&self.interrupt)?;
         // A smudge filter or a line-ending rule would make our copy differ from the text we mutate.
-        for subject in subjects {
+        for subject in subjects.filter(|s| !s.is_deleted()) {
             let on_disk = fs::read(self.workspace.root.join(&subject.path))
                 .map_err(|e| diff_failure(&subject.path, e))?;
             if on_disk != subject.head_text.as_bytes() {
@@ -172,6 +199,7 @@ impl Worker {
             && let Some(argv) = self.render(subject, template, None)?
             && !self.checked.contains(&(subject.target, argv.clone()))
         {
+            self.clean()?;
             self.clean_check(
                 subject,
                 left(deadline),
@@ -186,12 +214,23 @@ impl Worker {
             };
             let key = (subject.target, argv);
             if !self.tests.contains_key(&key) {
-                let elapsed = self.clean_test(subject, template, left(deadline))?;
+                self.clean()?;
+                let (elapsed, ran) = self.clean_test(subject, template, left(deadline))?;
                 self.tests.insert(key, elapsed);
+                if ran {
+                    self.tested.insert(subject.target);
+                }
             }
         }
         self.clock.spend(started.elapsed());
         Ok(())
+    }
+
+    pub fn has_tested(
+        &self,
+        target: usize,
+    ) -> bool {
+        self.tested.contains(&target)
     }
 
     /// How long all clean tests of this worker take together.
@@ -265,8 +304,8 @@ impl Worker {
         }
     }
 
-    /// Put the mutated text in place, judge it, and put the clean text back. An error ends the run, and the next one
-    /// starts with fresh files.
+    /// Put the mutated text in place and judge it. The next mutant of the same file replaces it, because each version of a
+    /// file can cost a build. An error ends the run, and the next one starts with fresh files.
     pub fn test(
         &mut self,
         subject: &Subject,
@@ -276,21 +315,27 @@ impl Worker {
     ) -> Result<()> {
         self.prove(subject)?;
         out_of_time(self.clock.deadline)?;
-        let file = self.workspace.root.join(&subject.path);
-        let write = |text| {
-            write_as_new(&file, text).map_err(|e| internal("write a mutant", e))?;
-            self.workspace.keep_file(&subject.path, &self.interrupt)
-        };
-        write(text)?;
+        if self
+            .mutated
+            .as_ref()
+            .is_some_and(|m| m.path != subject.path)
+        {
+            self.clean()?;
+        }
+        self.write(&subject.path, subject.target, text)?;
+        self.mutated = Some(Mutated {
+            path: subject.path.clone(),
+            target: subject.target,
+            clean_text: subject.head_text.clone(),
+        });
         match self.judge(subject, twice, result) {
             Ok(status) => {
                 result.status = status;
-                write(&subject.head_text)
+                Ok(())
             },
             Err(Stop::Failed(failure)) if matches!(failure.stage, Stage::Check | Stage::Test) => {
                 result.status = Status::Unclear;
                 result.unclear = Some(*failure);
-                write(&subject.head_text)?;
                 // The mutant or the environment can be the cause, and only clean code can tell them apart.
                 self.forget();
                 self.prove(subject)
@@ -299,22 +344,59 @@ impl Worker {
         }
     }
 
-    /// What keeps this worker's commands away from the files of the others. It wins over the config.
+    /// Put the clean text back, if a file holds a mutant.
+    pub fn clean(&mut self) -> Result<()> {
+        match self.mutated.take() {
+            Some(file) => self.write(&file.path, file.target, &file.clean_text),
+            None => Ok(()),
+        }
+    }
+
+    fn write(
+        &self,
+        path: &str,
+        target: usize,
+        text: &str,
+    ) -> Result<()> {
+        let file = self.workspace.root.join(path);
+        let changed = write_as_new(&file, text).map_err(|e| internal("write a mutant", e))?;
+        if self.config.targets[target].is_rust() {
+            // Cargo builds a file twice when it is newer than the first build. A test can set any time, so there is a limit.
+            let ahead = changed.duration_since(SystemTime::now());
+            self.pause(ahead.unwrap_or_default().min(Duration::from_secs(1)));
+        }
+        self.workspace.keep_file(path, &self.interrupt)
+    }
+
+    /// What keeps this worker's commands away from the files of other workers and of the user. It wins over the config.
     fn own_env(
         &self,
         target: &Target,
     ) -> Vec<(String, OsString)> {
-        let Some(temporary) = &self.alone else {
-            return Vec::new();
-        };
-        let mut env = vec![("TMPDIR".to_owned(), temporary.path().into())];
-        if target.language == Some(Language::Rust) {
-            // One build folder for all clones, set by the user's Cargo config, would mix up their test programs.
-            for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
-                env.push((name.to_owned(), self.workspace.build.clone().into()));
-            }
+        let mut env = self.build_folders(target);
+        if let Some(temporary) = &self.alone {
+            env.push(("TMPDIR".to_owned(), temporary.path().into()));
         }
         env
+    }
+
+    /// Cargo gives the test programs of every copy of a repository the same name. In a folder that the user shares, a
+    /// build from an editor could replace the mutant, and its failure would look like a kill. Without such a folder and
+    /// without other workers, Cargo builds where the tests of a command line tool look for the program.
+    fn build_folders(
+        &self,
+        target: &Target,
+    ) -> Vec<(String, OsString)> {
+        if !target.is_rust() {
+            return Vec::new();
+        }
+        let shared = |key: &str| self.alone.is_some() || rust_lang::is_shared_by_user(key);
+        ["target-dir", "build-dir"]
+            .into_iter()
+            .zip(["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"])
+            .filter(|(key, _)| shared(key))
+            .map(|(_, name)| (name.to_owned(), self.workspace.build.clone().into()))
+            .collect()
     }
 
     fn run_setup(
@@ -326,9 +408,9 @@ impl Worker {
         deadline: Instant,
     ) -> Result<()> {
         let mut parts = vec![format!("{:?} {:?}", setup.run, target.env).into_bytes()];
-        if self.alone.is_some() && target.language == Some(Language::Rust) {
-            // The setup may have filled the build folder, and without neighbours that is another one.
-            parts.push(self.workspace.build.as_os_str().as_encoded_bytes().to_vec());
+        // The setup may have filled another build folder.
+        for (_, folder) in self.build_folders(target) {
+            parts.push(folder.into_encoded_bytes());
         }
         for input in &setup.inputs {
             let bytes = fs::read(root.join(input)).map_err(|e| {
@@ -446,6 +528,10 @@ impl Worker {
     ) -> Result<Option<Vec<String>>> {
         let target = &self.config.targets[subject.target];
         let uses = |name: &str| template.iter().any(|arg| arg.contains(name));
+        let facts = ["{package}", "{cargo_target}", "{module}"];
+        if subject.is_deleted() && ["{file}", "{loader}"].into_iter().chain(facts).any(uses) {
+            return Ok(None);
+        }
         let mut values: Vec<(&str, Option<String>)> = vec![
             ("{file}", Some(subject.local.clone())),
             ("{loader}", Some(loader(&subject.path).to_owned())),
@@ -453,11 +539,7 @@ impl Worker {
         if let Some(report) = report {
             values.push(("{report}", Some(report.display().to_string())));
         }
-        if target.language == Some(Language::Rust)
-            && ["{package}", "{cargo_target}", "{module}"]
-                .into_iter()
-                .any(uses)
-        {
+        if target.is_rust() && facts.into_iter().any(uses) {
             let facts = rust_lang::cargo_facts(&self.workspace.root, &subject.path)
                 .map_err(|why| Failure::new(Stage::Baseline, why))?;
             values.push(("{package}", Some(facts.package)));
@@ -491,7 +573,7 @@ impl Worker {
             return Ok(None);
         };
         self.workspace.restore(&self.interrupt)?;
-        let out = self.command(
+        let mut out = self.command(
             target,
             &argv,
             &self.workspace.root.join(&target.root),
@@ -505,6 +587,9 @@ impl Worker {
             && names.is_empty()
         {
             *names = junit::failed_tests(&report);
+            if names.is_empty() && target.is_rust() {
+                *names = rust_lang::failed_tests(&crate::summary::plain(&out.text()?));
+            }
         }
         if let Outcome::Failed(names) | Outcome::Crashed(names) = &mut outcome {
             // Runners print absolute paths, and the clone's location means nothing to the reader of a report.
@@ -544,20 +629,22 @@ impl Worker {
         Ok(Some((out, argv)))
     }
 
+    /// How long it took, and whether a test ran.
     fn clean_test(
         &self,
         subject: &Subject,
         template: &[String],
         limit: Duration,
-    ) -> Result<Duration> {
+    ) -> Result<(Duration, bool)> {
         let Some((outcome, mut out, argv)) =
             self.run_test(subject, template, limit, Stage::Baseline)?
         else {
-            return Ok(Duration::ZERO);
+            return Ok((Duration::ZERO, false));
         };
         let why = match outcome {
             _ if out.timed_out => "the clean tests did not finish".to_owned(),
-            Outcome::Passed | Outcome::NoTests => return Ok(out.elapsed),
+            Outcome::Passed => return Ok((out.elapsed, true)),
+            Outcome::NoTests => return Ok((out.elapsed, false)),
             Outcome::Failed(names) | Outcome::Crashed(names) => {
                 format!("the clean code fails its tests {}", names.join(", "))
             },
@@ -574,7 +661,8 @@ impl Worker {
     }
 
     /// With `twice`, a failure counts only when the same command fails again. One can be a flaky test, and then the second
-    /// run decides: a mutant that passes the tests once got past them.
+    /// run decides: a mutant that passes the tests once got past them. Two failures of different tests can be two flaky
+    /// tests, or a runner that stops at the first of many failures. A third run decides, and a test must have failed twice.
     fn test_mutant(
         &self,
         subject: &Subject,
@@ -598,14 +686,28 @@ impl Worker {
         if !twice || first.is_none() {
             return Ok(last);
         }
-        last = run()?;
-        let second = verdict_on_mutant(last.as_ref());
-        result.flaky |= second != first;
-        if let Some((outcome, ..)) = &mut last
-            && second.is_some()
-            && second != first
-        {
-            *outcome = Outcome::Unclear("the tests failed in one run and broke in the other");
+        let mut names = failed_names(last.as_ref());
+        for is_last in [false, true] {
+            last = run()?;
+            let again = verdict_on_mutant(last.as_ref());
+            result.flaky |= again != first;
+            let Some((outcome, ..)) = &mut last else {
+                break;
+            };
+            if again.is_some() && again != first {
+                *outcome = Outcome::Unclear("the tests failed in one run and broke in the other");
+            }
+            let (Outcome::Failed(now) | Outcome::Crashed(now)) = outcome else {
+                break;
+            };
+            if again.is_none() || is_same_failure(&names, now) {
+                break;
+            }
+            names.append(now);
+            if is_last {
+                result.flaky = true;
+                *outcome = Outcome::Passed;
+            }
         }
         Ok(last)
     }
@@ -701,26 +803,41 @@ fn verdict_on_mutant(run: Option<&TestRun>) -> Option<Status> {
     }
 }
 
+/// Without any name nothing tells two failures apart. A name in only one of them is a difference.
+fn is_same_failure(
+    before: &[String],
+    now: &[String],
+) -> bool {
+    before.is_empty() && now.is_empty() || now.iter().any(|name| before.contains(name))
+}
+
+fn failed_names(run: Option<&TestRun>) -> Vec<String> {
+    match run {
+        Some((Outcome::Failed(names) | Outcome::Crashed(names), ..)) => names.clone(),
+        _ => Vec::new(),
+    }
+}
+
 /// Caches such as Python's bytecode compare the size and the full second of the last change. Two mutants can share both,
 /// so each version of the file gets a later second than the one before it. It is never older than now, because build
-/// tools such as Cargo compare it with the time of the last build.
+/// tools such as Cargo compare it with the time of the last build. Returns that time, which can be in the future.
 fn write_as_new(
     path: &Path,
     text: &str,
-) -> std::io::Result<()> {
+) -> std::io::Result<SystemTime> {
     let seconds = |time: SystemTime| {
         let since = time.duration_since(SystemTime::UNIX_EPOCH);
         since.unwrap_or_default().as_secs()
     };
-    let changed = || fs::metadata(path)?.modified().map(seconds);
+    let changed = || fs::metadata(path)?.modified();
     // A test can delete the file.
-    let last = changed().unwrap_or_else(|_| seconds(SystemTime::now()));
+    let last = seconds(changed().unwrap_or_else(|_| SystemTime::now()));
     fs::write(path, text)?;
-    if changed()? <= last {
+    if seconds(changed()?) <= last {
         let file = fs::File::options().write(true).open(path)?;
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(last + 1))?;
     }
-    Ok(())
+    changed()
 }
 
 /// What esbuild calls the language of a file.
