@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/db/mod.rs",
+   "search": "Self::deserialize_legacy(bytes), true)",
+   "replace": "Self::deserialize_legacy(bytes), false)",
+   "rationale": "A migrated legacy database is not marked dirty, so save never writes the new db.txt."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "if total > MAX_ERRORS {",
+   "replace": "if total >= MAX_ERRORS {",
+   "rationale": "With exactly 8 bad lines, a spurious '... and 0 more' entry is added."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "let path = path.trim_start();",
+   "replace": "let path = path.trim();",
+   "rationale": "Trailing whitespace that is part of a directory path is lost on load."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "if rank.is_nan() {",
+   "replace": "if rank.is_sign_negative() {",
+   "rationale": "A NaN rank with a positive sign is accepted instead of rejected."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "if version != VERSION {",
+   "replace": "if version > VERSION {",
+   "rationale": "Legacy databases with older unsupported versions are no longer rejected by the version check."
+  }
+ ]
+}

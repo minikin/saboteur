@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "        let subset = false;\n",
+   "replace": "        let subset = true;\n",
+   "rationale": "Keys are written verbatim between delimiters, so keys needing escapes are emitted unescaped."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "            subset: false,\n            max_seq_single_quotes: 0,",
+   "replace": "            subset: true,\n            max_seq_single_quotes: 0,",
+   "rationale": "Every value is flagged as a safe subset, so strings containing characters that need escaping or a leading newline are written raw."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "let newline_prefix = newline && is_ml;",
+   "replace": "let newline_prefix = is_ml;",
+   "rationale": "Multiline strings without any newline in their content now get a leading newline after the opening delimiter."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "let max_seq_double_quotes = if is_ml { 2 } else { 0 };",
+   "replace": "let max_seq_double_quotes = if is_ml { 3 } else { 0 };",
+   "rationale": "Multiline basic strings allow three consecutive unescaped quotes, which terminates the string early."
+  },
+  {
+   "file": "crates/toml_writer/src/string.rs",
+   "search": "        writer.write_str(decoded)?;\n        writer.write_str(delimiter)?;\n    } else {",
+   "replace": "        writer.write_str(decoded)?;\n    } else {",
+   "rationale": "The subset fast path loses the closing delimiter."
+  }
+ ]
+}

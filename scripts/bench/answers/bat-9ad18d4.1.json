@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/printer.rs",
+   "search": "                    if line_width > max_width {\n                        if let Some(whitespace) = last_whitespace.take() {",
+   "replace": "                    if line_width >= max_width {\n                        if let Some(whitespace) = last_whitespace.take() {",
+   "rationale": "A line that exactly fills the available width is wrapped too early."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                            line_width = width_after_whitespace;\n",
+   "replace": "                            line_width = cw;\n",
+   "rationale": "After breaking at whitespace, the width of the carried-over word is forgotten except for the last grapheme."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                    if skip_whitespace && is_whitespace {\n                        index += 1;\n                        continue;",
+   "replace": "                    if skip_whitespace && is_whitespace {\n                        continue;",
+   "rationale": "Skipped whitespace is not counted, so later break indices drift from the printer's grapheme indices."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                            skip_whitespace = graphemes_after_whitespace == 0;",
+   "replace": "                            skip_whitespace = false;",
+   "rationale": "Whitespace following a break at whitespace is counted toward the next visual line's width although it is not printed."
+  },
+  {
+   "file": "src/printer.rs",
+   "search": "                                    skip_whitespace = word_wrap;",
+   "replace": "                                    skip_whitespace = false;",
+   "rationale": "The printer no longer suppresses whitespace at the start of a wrapped visual line."
+  }
+ ]
+}

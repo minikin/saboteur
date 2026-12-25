@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/theme/mod.rs",
+   "search": "                    h.insert(s, style);",
+   "replace": "                    h.entry(s).or_insert(style);",
+   "rationale": "A later duplicate extension no longer overrides the earlier style."
+  },
+  {
+   "file": "src/theme/mod.rs",
+   "search": "        for mapping in self.mappings.iter().rev() {",
+   "replace": "        for mapping in self.mappings.iter() {",
+   "rationale": "Earlier mappings now take precedence over later ones."
+  },
+  {
+   "file": "src/theme/mod.rs",
+   "search": "        if ext.contains(['?', '*', '[', ']', '.']) {",
+   "replace": "        if ext.contains(['?', '*', '[', ']']) {",
+   "rationale": "Multi-dot patterns such as *.tar.gz are wrongly treated as simple extensions and never match."
+  },
+  {
+   "file": "src/theme/mod.rs",
+   "search": "let maybe_ext = file.name.rsplit_once('.').map(|x| x.1);",
+   "replace": "let maybe_ext = file.name.split_once('.').map(|x| x.1);",
+   "rationale": "The extension is taken from the first dot, so names with several dots fail to match."
+  },
+  {
+   "file": "src/theme/mod.rs",
+   "search": "                    if let Some(ext) = maybe_ext {\n                        if let Some(style) = map.get(ext) {\n                            return Some(*style);\n                        }\n                    }",
+   "replace": "                    if let Some(ext) = maybe_ext {\n                        return map.get(ext).copied();\n                    }",
+   "rationale": "A miss in a simple map returns early instead of falling back to earlier mappings."
+  }
+ ]
+}

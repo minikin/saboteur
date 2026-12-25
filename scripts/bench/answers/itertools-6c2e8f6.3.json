@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/pad_tail.rs",
+   "search": "            let e = (self.filler)(self.elements_from_next);",
+   "replace": "            let e = (self.filler)(total_consumed);",
+   "rationale": "The front filler index wrongly includes items consumed from the back."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "        if self.iter.len() < elements_remaining {",
+   "replace": "        if self.iter.len() <= elements_remaining {",
+   "rationale": "Off-by-one boundary emits a filler from the back when a real item should be returned."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "            self.elements_from_next += 1;\n            Some(e)\n        } else {",
+   "replace": "            Some(e)\n        } else {",
+   "rationale": "Real items taken from the front are no longer counted, which corrupts padding length and filler indices."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "        let upper_bound = high.map(|h| h.max(elements_remaining));",
+   "replace": "        let upper_bound = high.map(|h| h.max(self.elements_required));",
+   "rationale": "The upper size hint ignores already consumed elements and overestimates after partial iteration."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "        if total_consumed >= self.elements_required {\n            return self.iter.next_back();\n        }",
+   "replace": "        if total_consumed > self.elements_required {\n            return self.iter.next_back();\n        }",
+   "rationale": "Once exactly the required count is consumed, next_back falls through to the padding path with zero remaining and wrongly increments the back counter."
+  }
+ ]
+}

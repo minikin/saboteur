@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/theme/mod.rs",
+   "search": "for mapping in self.mappings.iter().rev() {",
+   "replace": "for mapping in self.mappings.iter() {",
+   "rationale": "Earlier mappings now take precedence over later ones, breaking override order."
+  },
+  {
+   "file": "src/theme/mod.rs",
+   "search": "let maybe_ext = file.name.rsplit_once('.').map(|x| x.1);",
+   "replace": "let maybe_ext = file.name.split_once('.').map(|x| x.1);",
+   "rationale": "Files with several dots get everything after the first dot as their extension."
+  },
+  {
+   "file": "src/theme/mod.rs",
+   "search": "if ext.contains(['?', '*', '[', ']', '.']) {",
+   "replace": "if ext.contains(['?', '*', '[', ']']) {",
+   "rationale": "Multi-dot globs such as *.tar.gz are treated as simple extensions and never match."
+  },
+  {
+   "file": "src/theme/mod.rs",
+   "search": "h.insert(s, style);",
+   "replace": "h.entry(s).or_insert(style);",
+   "rationale": "A later style for the same extension no longer overrides the earlier one."
+  },
+  {
+   "file": "src/theme/mod.rs",
+   "search": "                (_, Err(p)) => {\n                    self.mappings.push(GlobPattern::Complex(p, style));",
+   "replace": "                (_, Err(p)) => {\n                    self.mappings.insert(0, GlobPattern::Complex(p, style));",
+   "rationale": "A complex pattern added after other mappings gets the lowest priority instead of the highest."
+  }
+ ]
+}

@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>saboteur hero</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=Fira+Code:wght@400;600&display=block" rel="stylesheet">
+<script>
+  document.documentElement.dataset.theme =
+    new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : "light";
+</script>
+<style>
+:root {
+  --paper: #f4f4f6;
+  --card: #ffffff;
+  --ink: #18181b;
+  --muted: #71717a;
+  --line: #e4e4e7;
+  --accent: #5046e5;
+  --shadow: 0 1px 2px rgba(80, 70, 229, .06), 0 8px 28px rgba(24, 24, 27, .07);
+  --travel: rgba(245, 158, 11, .16);
+  --travel-edge: #f59e0b;
+  --term: #101217;
+  --term-ink: #d4d4d8;
+  --gh-ink: #1f2328;
+  --gh-muted: #59636e;
+  --gh-line: #d1d9e0;
+  --gh-subtle: #f6f8fa;
+  --add: #dafbe1;
+  --add-num: #aceebb;
+  --warn: #9a6700;
+  --warn-bg: #fff8c5;
+  --warn-line: #d4a72c;
+}
+:root[data-theme="dark"] {
+  --paper: #0b0d12;
+  --card: #161b22;
+  --ink: #e6edf3;
+  --muted: #8b949e;
+  --line: #30363d;
+  --accent: #8b84ff;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 10px 30px rgba(0, 0, 0, .35);
+  --travel: rgba(245, 158, 11, .18);
+  --term: #0d1015;
+  --gh-ink: #e6edf3;
+  --gh-muted: #8b949e;
+  --gh-line: #30363d;
+  --gh-subtle: #151b23;
+  --add: rgba(46, 160, 67, .15);
+  --add-num: rgba(63, 185, 80, .3);
+  --warn: #d29922;
+  --warn-bg: rgba(187, 128, 9, .15);
+  --warn-line: rgba(187, 128, 9, .4);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font-variant-ligatures: none;
+  width: 1600px;
+  height: 1112px;
+  padding: 52px 60px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 15px/1.45 "DM Sans", system-ui, sans-serif;
+  overflow: hidden;
+}
+
+/* Header */
+header {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 40px;
+  margin-bottom: 30px;
+}
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  font-size: 19px;
+  margin-bottom: 18px;
+}
+.eyebrow b { font-weight: 700; }
+.eyebrow span { color: var(--muted); }
+.eyebrows { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
+.eyebrows .eyebrow { margin-bottom: 0; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+h1 {
+  margin: 0;
+  font-size: 54px;
+  line-height: 1.04;
+  letter-spacing: -.035em;
+  font-weight: 700;
+}
+.side { text-align: right; display: grid; justify-items: end; gap: 16px; }
+.tagline { margin: 0; font-size: 21px; line-height: 1.4; color: var(--muted); max-width: 560px; }
+.tagline b { color: var(--ink); font-weight: 600; }
+.badge-row { display: flex; align-items: center; gap: 12px; }
+.badge-row img { height: 29px; width: auto; display: block; }
+.badge-row .pill-dark, :root[data-theme="dark"] .badge-row .pill-light { display: none; }
+:root[data-theme="dark"] .badge-row .pill-dark { display: block; }
+
+/* Panels */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  grid-template-rows: 390px 364px;
+  gap: 22px 22px;
+}
+.slot { display: flex; flex-direction: column; min-height: 0; }
+.t-check { grid-column: span 6; grid-row: span 2; }
+.t-diff { grid-column: span 6; }
+.t-pass { grid-column: span 6; }
+.label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 9px 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.label code {
+  font: 500 12.5px "Fira Code", monospace;
+  color: var(--muted);
+  font-weight: 400;
+}
+.card {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+/* Terminal */
+.term {
+  background: var(--term);
+  border-color: transparent;
+  color: var(--term-ink);
+  display: flex;
+  flex-direction: column;
+}
+.term-bar { display: flex; gap: 7px; padding: 12px 14px 0; }
+.term-bar i { width: 11px; height: 11px; border-radius: 50%; background: #3f3f46; }
+.term pre {
+  margin: 0;
+  padding: 12px 18px 16px;
+  font: 12.2px/1.42 "Fira Code", monospace;
+  white-space: pre-wrap;
+}
+.term .prompt { color: #a1a1aa; display: inline-block; margin-bottom: 6px; }
+.term .prompt b { color: #e4e4e7; font-weight: 600; }
+.travel {
+  background: var(--travel);
+  box-shadow: inset 3px 0 0 var(--travel-edge);
+}
+.term .travel { display: block; margin: 0 -18px; padding: 2px 18px; }
+
+:root[data-theme="dark"] .term { border-color: var(--line); }
+
+/* Diff with an annotation */
+.diff { font-size: 13px; color: var(--gh-ink); }
+.diff-head {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--gh-line);
+  background: var(--gh-subtle);
+  font: 600 12px "Fira Code", monospace;
+}
+.dl { display: flex; font: 13px/1.8 "Fira Code", monospace; white-space: pre; }
+.dl .ln { width: 42px; padding-right: 10px; text-align: right; color: var(--gh-muted); flex: none; }
+.dl .sg { width: 16px; color: var(--gh-muted); flex: none; }
+.dl.add { background: var(--add); }
+.dl.hunk { background: var(--gh-subtle); color: var(--gh-muted); }
+.diff { position: relative; }
+.dl.add .ln { background: var(--add-num); }
+.annot {
+  margin: 4px 12px 6px 58px;
+  border: 1px solid var(--warn-line);
+  border-radius: 7px;
+  background: var(--card);
+  overflow: hidden;
+  box-shadow: inset 3px 0 0 var(--travel-edge);
+}
+.annot-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 12px;
+}
+.annot-title { color: var(--gh-ink); font-weight: 600; }
+.warn-icon {
+  width: 15px; height: 15px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--warn); color: var(--card);
+  font: 700 10px "DM Sans", sans-serif;
+}
+.annot-msg pre { margin: 6px 0 0; font: inherit; color: var(--gh-muted); }
+.annot-msg { padding: 8px 12px; font: 12.4px "Fira Code", monospace; color: var(--gh-ink); }
+
+/* Code reads as typed: no ligatures, even where a font shorthand reset them. */
+pre, code, .dl, .label code { font-variant-ligatures: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="eyebrows">
+      <div class="eyebrow"><span class="dot"></span><b>saboteur</b><span>for any language, test runner and LLM</span></div>
+    </div>
+    <h1>Find the bugs<br>your tests would miss,<br>before you merge</h1>
+  </div>
+  <div class="side">
+    <p class="tagline">An <b>LLM</b> writes small realistic bugs in the lines you changed. <b>Your own tests</b> must catch them. When one survives, the run <b>fails</b>.</p>
+    <div class="badge-row">
+      <span class="label" style="margin:0"><span class="dot"></span>Coverage of this demo <code>lines and branches</code></span>
+      {{BADGE}}
+    </div>
+  </div>
+</header>
+
+<main class="grid">
+  <section class="slot t-check">
+    <div class="label"><span class="dot"></span>{{WRITTEN}} bugs written, {{SURVIVED}} not caught <code>saboteur check</code></div>
+    <div class="card term">
+      <div class="term-bar"><i></i><i></i><i></i></div>
+<pre><span class="prompt">$ <b>saboteur check --plan plan.json --out report.json</b></span>
+{{CHECK}}</pre>
+    </div>
+  </section>
+
+  <section class="slot t-diff">
+    <div class="label"><span class="dot"></span>The change, and one bug that its tests miss <code>report.json</code></div>
+    <div class="card diff">
+      <div class="diff-head">checkout.py</div>
+      {{DIFF}}
+    </div>
+  </section>
+
+  <section class="slot t-pass">
+    <div class="label"><span class="dot"></span>Four tests later <code>same bugs, no new LLM call</code></div>
+    <div class="card term">
+      <div class="term-bar"><i></i><i></i><i></i></div>
+<pre><span class="prompt">$ <b>saboteur check --plan plan.json --out report.json</b></span>
+{{PASS}}</pre>
+    </div>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "self.commands.iter().any(|cmd| cmd.magic.is_some())",
+   "replace": "self.commands.iter().all(|cmd| cmd.magic.is_some())",
+   "rationale": "Magic detection is disabled whenever any rule, such as the default lzma or brotli ones, lacks a magic number."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "let Some(magic) = decomp_cmd.magic else { continue };",
+   "replace": "let Some(magic) = decomp_cmd.magic else { return None };",
+   "rationale": "The magic search stops at the first rule without a magic number, so later formats such as zstd and compress are never detected."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "self.header_pos += len;",
+   "replace": "self.header_pos = len;",
+   "rationale": "Reads with buffers smaller than the buffered header lose track of the position and repeat header bytes."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "            magic: None,\n",
+   "replace": "            magic: Some(b\"\"),\n",
+   "rationale": "Custom associations get an empty magic number that matches every file header."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "            self.matcher.command_by_magic(&header[..header_len])\n        else {\n            return Ok(Some(DecompressionReader::new_passthru_file(\n                file, header, header_len,\n            )));",
+   "replace": "            self.matcher.command_by_magic(&header[..header_len])\n        else {\n            return Ok(Some(DecompressionReader::new_passthru_file(\n                file, header, 0,\n            )));",
+   "rationale": "Unmatched files lose the header bytes already consumed while peeking."
+  }
+ ]
+}

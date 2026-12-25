@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/db/mod.rs",
+   "search": "Self::deserialize_legacy(bytes), true)",
+   "replace": "Self::deserialize_legacy(bytes), false)",
+   "rationale": "A migrated legacy database is not marked dirty, so save never writes the new file."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "let rank = dir.rank.clamp(MIN_RANK, MAX_RANK);",
+   "replace": "let rank = dir.rank.min(MAX_RANK);",
+   "rationale": "Ranks below the minimum are written as 0.00 instead of being raised to 0.01."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "if line.trim().is_empty() {",
+   "replace": "if line.is_empty() {",
+   "rationale": "Whitespace-only lines are no longer skipped and produce a parse error."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "let path = path.trim_start();",
+   "replace": "let path = path.trim();",
+   "rationale": "Trailing whitespace that belongs to a directory name is stripped on load."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "if rank.is_nan() {\n            bail!",
+   "replace": "if rank.is_sign_negative() {\n            bail!",
+   "rationale": "A NaN rank is no longer rejected, since the clamped value is never negative but NaN can be positive."
+  }
+ ]
+}

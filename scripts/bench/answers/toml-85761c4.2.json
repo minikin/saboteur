@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "    if value.starts_with(['e', 'E']) {\n        let _ = value.next_token();\n        if value.starts_with(['+', '-']) {\n            let _ = value.next_token();\n        }\n        is_valid &= ensure_dec_uint(&mut value, raw, true, \"invalid exponent\", error);",
+   "replace": "    if value.starts_with(['e', 'E']) {\n        let _ = value.next_token();\n        if value.starts_with(['+', '-']) {\n            let _ = value.next_token();\n        }\n        is_valid &= ensure_dec_uint(&mut value, raw, false, \"invalid exponent\", error);",
+   "rationale": "Exponents with leading zeros such as 1e05 are wrongly rejected."
+  },
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "    if !value.is_empty() {\n        let start = value.offset_from(&raw.as_str());\n        let end = raw.len();\n        error.report_error(\n            ParseError::new(ScalarKind::Float.invalid_description())\n                .with_context(Span::new_unchecked(0, raw.len()))\n                .with_expected(&[])\n                .with_unexpected(Span::new_unchecked(start, end)),\n        );\n        is_valid = false;",
+   "replace": "    if !value.is_empty() {\n        let start = value.offset_from(&raw.as_str());\n        let end = raw.len();\n        error.report_error(\n            ParseError::new(ScalarKind::Float.invalid_description())\n                .with_context(Span::new_unchecked(0, raw.len()))\n                .with_expected(&[])\n                .with_unexpected(Span::new_unchecked(start, end)),\n        );\n        is_valid = true;",
+   "rationale": "Floats with trailing garbage are reported but still treated as valid and decoded."
+  },
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "        _ if start.starts_with(\"0\") && !zero_prefix => {\n            let start = start.offset_from(&raw.as_str());\n            let end = start + 1;",
+   "replace": "        _ if start.starts_with(\"00\") && !zero_prefix => {\n            let start = start.offset_from(&raw.as_str());\n            let end = start + 1;",
+   "rationale": "A mantissa with a single leading zero such as 03.14 is accepted."
+  },
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "        if !valid(c) && c != '_' {\n            let pos = value.offset_from(&raw.as_str()) + index;",
+   "replace": "        if !valid(c) && c != '_' {\n            let pos = value.offset_from(&raw.as_str());",
+   "rationale": "The error span for an invalid radix digit points at the start of the digits instead of the offending character."
+  },
+  {
+   "file": "crates/toml_parser/src/decoder/scalar.rs",
+   "search": "    if value.starts_with(\".\") {\n        let _ = value.next_token();\n        is_valid &= ensure_dec_uint(&mut value, raw, true, \"invalid fraction\", error);",
+   "replace": "    if value.starts_with(\".\") {\n        let _ = value.next_token();\n        is_valid = ensure_dec_uint(&mut value, raw, true, \"invalid fraction\", error);",
+   "rationale": "A valid fraction overwrites an earlier invalid mantissa result, so inputs like 00.5 are decoded as valid."
+  }
+ ]
+}

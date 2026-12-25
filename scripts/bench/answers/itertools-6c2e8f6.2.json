@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/pad_tail.rs",
+   "search": "let e = (self.filler)(self.elements_from_next);",
+   "replace": "let e = (self.filler)(total_consumed);",
+   "rationale": "The filler receives the wrong index once items have been taken from the back."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "self.elements_from_next += 1;\n            Some(e)\n        } else {",
+   "replace": "Some(e)\n        } else {",
+   "rationale": "Items taken from the inner iterator are no longer counted, so padding and filler indices are wrong."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "if self.iter.len() < elements_remaining {",
+   "replace": "if self.iter.len() <= elements_remaining {",
+   "rationale": "When the inner length equals the remaining count, a filler is returned instead of the real last item."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "let upper_bound = high.map(|h| h.max(elements_remaining));",
+   "replace": "let upper_bound = high.map(|h| h.max(self.elements_required));",
+   "rationale": "The upper size bound ignores already consumed elements and is too large after partial iteration."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "self.elements_required - self.elements_from_next_back,\n",
+   "replace": "self.elements_required - self.elements_from_next_back - self.elements_from_next,\n",
+   "rationale": "The back filler index is shifted by the number of front-consumed elements."
+  }
+ ]
+}

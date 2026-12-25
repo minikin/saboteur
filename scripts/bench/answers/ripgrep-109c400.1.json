@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "                '[' if !in_range && self.peek() == Some(':') => {",
+   "replace": "                '[' if self.peek() == Some(':') => {",
+   "rationale": "A POSIX class is now parsed even when '[' is the end of a pending range, skipping the range check."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "                        // Not a valid POSIX class, treat '[' as literal\n                        ranges.push(('[', '['));\n",
+   "replace": "                        // Not a valid POSIX class, treat '[' as literal\n",
+   "rationale": "The literal '[' is lost from the class when POSIX class parsing fails."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "                    // Not a valid POSIX class, restore state\n                    self.chars = saved_chars;\n",
+   "replace": "                    // Not a valid POSIX class, restore state\n",
+   "rationale": "The character iterator is not rewound after a failed POSIX class parse, so consumed characters are dropped."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "                Some(':') if self.peek() == Some(']') => {",
+   "replace": "                Some(':') => {",
+   "rationale": "The closing ']' after the second ':' is no longer required, so malformed classes are accepted."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "                Some(c) if c.is_ascii_lowercase() && name.len() < 8 => {",
+   "replace": "                Some(c) if c.is_ascii_lowercase() && name.len() < 5 => {",
+   "rationale": "The name length limit is too small, so the six-letter class xdigit is rejected."
+  }
+ ]
+}

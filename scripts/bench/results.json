@@ -1,0 +1,1679 @@
+[
+ {
+  "name": "bat-6822c4b",
+  "repo": "sharkdp/bat",
+  "base": "dc4bae36f68bffc2d99da18c4e4b54a98a8587e8",
+  "head": "6822c4b22e8fda8008b1ef23a820de6e846047f6",
+  "changed_lines": 73,
+  "saboteur": [
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 1,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 143.9,
+    "survivors": [
+     {
+      "edit": [
+       "-                            if rgb.len() > 3 {",
+       "+                            if rgb.len() > 4 {"
+      ],
+      "file": "src/vscreen.rs",
+      "real": true,
+      "gap": "rgb-numeric-colorspace-id",
+      "why": "\\e[38:2:0:255:0:0m has a numeric colorspace id, so 4 values remain, none is dropped, the length check fails and the red color is lost on wrapped lines."
+     },
+     {
+      "edit": [
+       "-                    let style = sub[0].parse::<u16>().unwrap_or(1);",
+       "+                    let style = sub[0].parse::<u16>().unwrap_or(0);"
+      ],
+      "file": "src/vscreen.rs",
+      "real": true,
+      "gap": "underline-empty-style",
+      "why": "\\e[4:mtext has an empty style, which should still underline, but the edit reads it as 4:0 and clears the underline, so wrapped lines lose it."
+     },
+     {
+      "edit": [
+       "-                                .filter(|p| !p.is_empty())",
+       "-                                .filter_map(|p| p.parse::<u16>().ok())",
+       "+                                .map(|p| p.parse::<u16>().unwrap_or(0))"
+      ],
+      "file": "src/vscreen.rs",
+      "real": true,
+      "gap": "rgb-empty-trailing-subparameters",
+      "why": "\\e[38:2::255:0:0::m turns the empty trailing fields into zeros, 5 values remain after dropping one, and the red color is ignored; the original filters the empties and sets red."
+     },
+     {
+      "edit": [
+       "-                38 | 48 | 58 => {",
+       "+                38 | 48 => {"
+      ],
+      "file": "src/vscreen.rs",
+      "real": true,
+      "gap": "colon-color-background-or-underline",
+      "why": "\\e[4:3m\\e[58:2::255:0:0mtext (or 58:5:196) is ignored as an unknown code, so the underline color is lost on wrapped lines."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 2,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 123.2,
+    "survivors": [
+     {
+      "edit": [
+       "-                _ => continue,",
+       "+                _ => tokens.push(code),"
+      ],
+      "file": "src/vscreen.rs",
+      "real": true,
+      "gap": "colon-group-on-tracked-code",
+      "why": "\\e[1;31m\\e[0:1mtext now pushes 0 and resets bold and red (and 8:7 turns on conceal, hiding the text), while a colon group on a code without defined sub-parameters must be ignored."
+     },
+     {
+      "edit": [
+       "-                continue;",
+       "+                break;"
+      ],
+      "file": "src/vscreen.rs",
+      "real": true,
+      "gap": "unparseable-group-before-valid-group",
+      "why": "\\e[99999;31mtext (or \\e[:;31m) stops at the bad group and drops the valid 31 after it, so wrapped lines lose the red color; the original skips only the bad group."
+     },
+     {
+      "edit": [
+       "-                                rgb.remove(0);",
+       "+                                rgb.pop();"
+      ],
+      "file": "src/vscreen.rs",
+      "real": true,
+      "gap": "rgb-numeric-colorspace-id",
+      "why": "\\e[38:2:0:255:0:0m drops the last value instead of the colorspace id, so the text is re-emitted as rgb(0,255,0), green instead of red."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 3,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 118.3,
+    "survivors": [
+     {
+      "edit": [
+       "-                                .filter(|p| !p.is_empty())",
+       "+                                .map(|p| if p.is_empty() { \"0\" } else { *p })"
+      ],
+      "file": "src/vscreen.rs",
+      "real": true,
+      "gap": "rgb-empty-trailing-subparameters",
+      "why": "The valid T.416 form \\e[38:2::255:0:0::m (empty trailing fields) gives [0,255,0,0,0,0], still 5 values after dropping one, so the color is ignored and the text is re-emitted without red; the original filters the empties and sets red."
+     },
+     {
+      "edit": [
+       "-                            tokens.push(code);",
+       "+                            tokens.push(38);"
+      ],
+      "file": "src/vscreen.rs",
+      "real": true,
+      "gap": "colon-color-background-or-underline",
+      "why": "\\e[48:5:200mtext is tracked as foreground 38;5;200, so bat re-emits a pink foreground and wrapped lines have no background color (58:5:n is wrong in the same way)."
+     }
+    ]
+   }
+  ],
+  "cargo-mutants": {
+   "mutants": 12,
+   "killed": 11,
+   "timed_out": 0,
+   "rejected": 0,
+   "secs": 109.7,
+   "survivors": [
+    {
+     "edit": [
+      "-                            if rgb.len() > 3 {",
+      "+                            if rgb.len() < 3 {"
+     ],
+     "file": "src/vscreen.rs",
+     "real": true,
+     "gap": "rgb-numeric-colorspace-id",
+     "why": "\\e[38:2:0:255:0:0m keeps 4 values and the color is dropped; also \\e[38:2m calls remove(0) on an empty Vec and bat panics."
+    }
+   ]
+  },
+  "wait_60_secs": 127.9
+ },
+ {
+  "name": "bat-9ad18d4",
+  "repo": "sharkdp/bat",
+  "base": "c3fe143626d09b6b276093dc34fc44c51b17a9a9",
+  "head": "9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032",
+  "changed_lines": 92,
+  "saboteur": [
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 3,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 126.0,
+    "survivors": [
+     {
+      "edit": [
+       "-                    if line_width > max_width {",
+       "+                    if line_width >= max_width {"
+      ],
+      "file": "src/printer.rs",
+      "real": true,
+      "gap": "word-wrap-line-exactly-fits",
+      "why": "`hello world` with --wrap=word --terminal-width=11 fits exactly, but the edit breaks it into `hello` and `world`."
+     },
+     {
+      "edit": [
+       "-                        index += 1;"
+      ],
+      "file": "src/printer.rs",
+      "real": true,
+      "gap": "word-wrap-break-after-skipped-whitespace",
+      "why": "`hello  world again` (two spaces) with --wrap=word --terminal-width=5 gets a second break index one too small, so `world` is split into `worl` and `d`."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 3,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 120.6,
+    "survivors": [
+     {
+      "edit": [
+       "-                    if line_width > max_width {",
+       "+                    if line_width >= max_width {"
+      ],
+      "file": "src/printer.rs",
+      "real": true,
+      "gap": "word-wrap-line-exactly-fits",
+      "why": "`hello world` with --wrap=word --terminal-width=11 fits exactly, but the edit breaks it into `hello` and `world`."
+     },
+     {
+      "edit": [
+       "-                        index += 1;"
+      ],
+      "file": "src/printer.rs",
+      "real": true,
+      "gap": "word-wrap-break-after-skipped-whitespace",
+      "why": "`hello  world again` (two spaces) with --wrap=word --terminal-width=5 gets a second break index one too small, so `world` is split into `worl` and `d`."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 4,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 120.2,
+    "survivors": [
+     {
+      "edit": [
+       "-                    if line_width > max_width {",
+       "+                    if line_width >= max_width {"
+      ],
+      "file": "src/printer.rs",
+      "real": true,
+      "gap": "word-wrap-line-exactly-fits",
+      "why": "`hello world` with --wrap=word --terminal-width=11 fits exactly, but the edit breaks it into `hello` and `world`."
+     }
+    ]
+   }
+  ],
+  "cargo-mutants": {
+   "mutants": 32,
+   "killed": 27,
+   "timed_out": 0,
+   "rejected": 0,
+   "secs": 400.7,
+   "survivors": [
+    {
+     "edit": [
+      "-                    if line_width > max_width {",
+      "+                    if line_width >= max_width {"
+     ],
+     "file": "src/printer.rs",
+     "real": true,
+     "gap": "word-wrap-line-exactly-fits",
+     "why": "`hello world` with --wrap=word --terminal-width=11 fits exactly, but the edit breaks it into `hello` and `world`."
+    },
+    {
+     "edit": [
+      "-                        index += 1;",
+      "+                        index -= 1;"
+     ],
+     "file": "src/printer.rs",
+     "real": true,
+     "gap": "word-wrap-break-after-skipped-whitespace",
+     "why": "`hello  world again` (two spaces) with --wrap=word --terminal-width=5 gets a second break index that is too small, so `world` is split into `wor` and `ld` instead of breaking at the space."
+    },
+    {
+     "edit": [
+      "-                        graphemes_after_whitespace += 1;",
+      "+                        graphemes_after_whitespace *= 1;"
+     ],
+     "file": "src/printer.rs",
+     "real": true,
+     "gap": "word-wrap-whitespace-after-carried-word",
+     "why": "`hello world again` with --wrap=word --terminal-width=10: the `d` of `world` triggers the first break, the following space is then not counted, and `world again` is printed as one 11-column line."
+    },
+    {
+     "edit": [
+      "-                        graphemes_after_whitespace += 1;",
+      "+                        graphemes_after_whitespace -= 1;"
+     ],
+     "file": "src/printer.rs",
+     "real": false,
+     "gap": "word-wrap-grapheme-counter-sign",
+     "why": "The counter is an i32 that is only compared with 0, and counting down from 0 is nonzero after a non-whitespace grapheme exactly as counting up is."
+    },
+    {
+     "edit": [
+      "-                        index += 1;",
+      "+                        index *= 1;"
+     ],
+     "file": "src/printer.rs",
+     "real": true,
+     "gap": "word-wrap-break-after-skipped-whitespace",
+     "why": "The index does not advance over skipped whitespace, so `hello  world again` (two spaces) with --wrap=word --terminal-width=5 splits `world` into `worl` and `d`."
+    }
+   ]
+  },
+  "wait_60_secs": 121.2
+ },
+ {
+  "name": "eza-42ffb5f",
+  "repo": "eza-community/eza",
+  "base": "45ea61cef560daace483117abf26d0c742d4ae01",
+  "head": "42ffb5f583579d06ffe25dcc096306164431c550",
+  "changed_lines": 65,
+  "saboteur": [
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 0,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 89.9,
+    "survivors": [
+     {
+      "edit": [
+       "-        if ext.contains(['?', '*', '[', ']', '.']) {",
+       "+        if ext.contains(['?', '*', '[', ']']) {"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "multi-dot-pattern-lookup",
+      "why": "With EZA_COLORS='*.tar.gz=31', a.tar.gz loses its red colour, because the pattern is stored under the key 'tar.gz' while the lookup uses only 'gz'."
+     },
+     {
+      "edit": [
+       "-                    h.insert(s, style);",
+       "+                    h.entry(s).or_insert(style);"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "duplicate-extension-last-wins",
+      "why": "With LS_COLORS='*.txt=31' and EZA_COLORS='*.txt=32', a.txt is red instead of green, because the later definition no longer overrides the earlier one."
+     },
+     {
+      "edit": [
+       "-                        if let Some(style) = map.get(ext) {",
+       "-                            return Some(*style);",
+       "-                        }",
+       "+                        return map.get(ext).copied();"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "fallthrough-past-extension-map",
+      "why": "With EZA_COLORS='README*=31:*.txt=32', README.md is no longer red, because a miss in the extension map returns at once and the earlier README* pattern is never tried."
+     },
+     {
+      "edit": [
+       "-        let maybe_ext = file.name.rsplit_once('.').map(|x| x.1);",
+       "+        let maybe_ext = file.name.split_once('.').map(|x| x.1);"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "simple-pattern-multi-dot-filename",
+      "why": "With EZA_COLORS='*.gz=31', a.tar.gz is no longer red, because the extension is taken as 'tar.gz' instead of 'gz'."
+     },
+     {
+      "edit": [
+       "-        for mapping in self.mappings.iter().rev() {",
+       "+        for mapping in self.mappings.iter() {"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "mixed-pattern-precedence",
+      "why": "With EZA_COLORS='*.txt=31:README*=32', README.txt is red instead of green, because the earlier pattern now wins over the later one."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 1,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 84.7,
+    "survivors": [
+     {
+      "edit": [
+       "-        if ext.contains(['?', '*', '[', ']', '.']) {",
+       "+        if ext.contains(['?', '*', '[', ']']) {"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "multi-dot-pattern-lookup",
+      "why": "With EZA_COLORS='*.tar.gz=31', a.tar.gz loses its red colour, because the pattern is stored under the key 'tar.gz' while the lookup uses only 'gz'."
+     },
+     {
+      "edit": [
+       "-                    h.insert(s, style);",
+       "+                    h.entry(s).or_insert(style);"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "duplicate-extension-last-wins",
+      "why": "With LS_COLORS='*.txt=31' and EZA_COLORS='*.txt=32', a.txt is red instead of green, because the later definition no longer overrides the earlier one."
+     },
+     {
+      "edit": [
+       "-        let maybe_ext = file.name.rsplit_once('.').map(|x| x.1);",
+       "+        let maybe_ext = file.name.split_once('.').map(|x| x.1);"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "simple-pattern-multi-dot-filename",
+      "why": "With EZA_COLORS='*.gz=31', a.tar.gz is no longer red, because the extension is taken as 'tar.gz' instead of 'gz'."
+     },
+     {
+      "edit": [
+       "-        for mapping in self.mappings.iter().rev() {",
+       "+        for mapping in self.mappings.iter() {"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "mixed-pattern-precedence",
+      "why": "With EZA_COLORS='*.txt=31:README*=32', README.txt is red instead of green, because the earlier pattern now wins over the later one."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 1,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 81.1,
+    "survivors": [
+     {
+      "edit": [
+       "-        if ext.contains(['?', '*', '[', ']', '.']) {",
+       "+        if ext.contains(['?', '*', '[', ']']) {"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "multi-dot-pattern-lookup",
+      "why": "With EZA_COLORS='*.tar.gz=31', a.tar.gz loses its red colour, because the pattern is stored under the key 'tar.gz' while the lookup uses only 'gz'."
+     },
+     {
+      "edit": [
+       "-                    h.insert(s, style);",
+       "+                    h.entry(s).or_insert(style);"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "duplicate-extension-last-wins",
+      "why": "With LS_COLORS='*.txt=31' and EZA_COLORS='*.txt=32', a.txt is red instead of green, because the later definition no longer overrides the earlier one."
+     },
+     {
+      "edit": [
+       "-        let maybe_ext = file.name.rsplit_once('.').map(|x| x.1);",
+       "+        let maybe_ext = file.name.split_once('.').map(|x| x.1);"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "simple-pattern-multi-dot-filename",
+      "why": "With EZA_COLORS='*.gz=31', a.tar.gz is no longer red, because the extension is taken as 'tar.gz' instead of 'gz'."
+     },
+     {
+      "edit": [
+       "-        for mapping in self.mappings.iter().rev() {",
+       "+        for mapping in self.mappings.iter() {"
+      ],
+      "file": "src/theme/mod.rs",
+      "real": true,
+      "gap": "mixed-pattern-precedence",
+      "why": "With EZA_COLORS='*.txt=31:README*=32', README.txt is red instead of green, because the earlier pattern now wins over the later one."
+     }
+    ]
+   }
+  ],
+  "cargo-mutants": {
+   "mutants": 14,
+   "killed": 10,
+   "timed_out": 0,
+   "rejected": 0,
+   "secs": 98.2,
+   "survivors": [
+    {
+     "edit": [
+      "-        let maybe_ext = file.name.rsplit_once('.').map(|x| x.1);",
+      "-",
+      "-        for mapping in self.mappings.iter().rev() {",
+      "-            match mapping {",
+      "-                GlobPattern::Complex(pat, style) => {",
+      "-                    if pat.matches(&file.name) {",
+      "-                        return Some(*style);",
+      "-                    }",
+      "-                }",
+      "-                GlobPattern::Simple(map) => {",
+      "-                    if let Some(ext) = maybe_ext {",
+      "-                        if let Some(style) = map.get(ext) {",
+      "-                            return Some(*style);",
+      "-                        }",
+      "-                    }",
+      "-                }",
+      "-            }",
+      "-        }",
+      "-"
+     ],
+     "file": "src/theme/mod.rs",
+     "real": true,
+     "gap": "custom-glob-style-lookup",
+     "why": "With EZA_COLORS='*.txt=31', a file a.txt is no longer red, because every custom glob colour from LS_COLORS/EZA_COLORS is ignored."
+    },
+    {
+     "edit": [
+      "-        let maybe_ext = file.name.rsplit_once('.').map(|x| x.1);",
+      "-",
+      "-        for mapping in self.mappings.iter().rev() {",
+      "-            match mapping {",
+      "-                GlobPattern::Complex(pat, style) => {",
+      "-                    if pat.matches(&file.name) {",
+      "-                        return Some(*style);",
+      "-                    }",
+      "-                }",
+      "-                GlobPattern::Simple(map) => {",
+      "-                    if let Some(ext) = maybe_ext {",
+      "-                        if let Some(style) = map.get(ext) {",
+      "-                            return Some(*style);",
+      "-                        }",
+      "-                    }",
+      "-                }",
+      "-            }",
+      "-        }",
+      "-"
+     ],
+     "file": "src/theme/mod.rs",
+     "real": true,
+     "gap": "custom-glob-style-lookup",
+     "why": "With EZA_COLORS='*.txt=31', a file a.txt is no longer red, because every custom glob colour from LS_COLORS/EZA_COLORS is ignored."
+    },
+    {
+     "edit": [
+      "-        let maybe_ext = file.name.rsplit_once('.').map(|x| x.1);",
+      "-",
+      "-        for mapping in self.mappings.iter().rev() {",
+      "-            match mapping {",
+      "-                GlobPattern::Complex(pat, style) => {",
+      "-                    if pat.matches(&file.name) {",
+      "-                        return Some(*style);",
+      "-                    }",
+      "-                }",
+      "-                GlobPattern::Simple(map) => {",
+      "-                    if let Some(ext) = maybe_ext {",
+      "-                        if let Some(style) = map.get(ext) {",
+      "-                            return Some(*style);",
+      "-                        }",
+      "-                    }",
+      "-                }",
+      "-            }",
+      "-        }",
+      "-",
+      "-        None",
+      "+        Some(Default::default())"
+     ],
+     "file": "src/theme/mod.rs",
+     "real": true,
+     "gap": "custom-glob-style-lookup",
+     "why": "With EZA_COLORS='*.txt=31', a.txt is printed unstyled instead of red, and other files such as a.png lose their built-in file type colour too."
+    },
+    {
+     "edit": [
+      "-        let maybe_ext = file.name.rsplit_once('.').map(|x| x.1);",
+      "-",
+      "-        for mapping in self.mappings.iter().rev() {",
+      "-            match mapping {",
+      "-                GlobPattern::Complex(pat, style) => {",
+      "-                    if pat.matches(&file.name) {",
+      "-                        return Some(*style);",
+      "-                    }",
+      "-                }",
+      "-                GlobPattern::Simple(map) => {",
+      "-                    if let Some(ext) = maybe_ext {",
+      "-                        if let Some(style) = map.get(ext) {",
+      "-                            return Some(*style);",
+      "-                        }",
+      "-                    }",
+      "-                }",
+      "-            }",
+      "-        }",
+      "-",
+      "-        None",
+      "+        Some(Default::default())"
+     ],
+     "file": "src/theme/mod.rs",
+     "real": true,
+     "gap": "custom-glob-style-lookup",
+     "why": "With EZA_COLORS='*.txt=31', a.txt is printed unstyled instead of red, and other files such as a.png lose their built-in file type colour too."
+    }
+   ]
+  },
+  "wait_60_secs": 81.8
+ },
+ {
+  "name": "itertools-6c2e8f6",
+  "repo": "rust-itertools/itertools",
+  "base": "417b526a06d22ba0dad863d2924d47163effacb4",
+  "head": "6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1",
+  "changed_lines": 49,
+  "saboteur": [
+   {
+    "verdict": "PASS",
+    "mutants": 5,
+    "killed": 5,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 77.0,
+    "survivors": []
+   },
+   {
+    "verdict": "PASS",
+    "mutants": 5,
+    "killed": 5,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 82.5,
+    "survivors": []
+   },
+   {
+    "verdict": "PASS",
+    "mutants": 5,
+    "killed": 5,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 82.0,
+    "survivors": []
+   }
+  ],
+  "cargo-mutants": {
+   "mutants": 35,
+   "killed": 31,
+   "timed_out": 0,
+   "rejected": 3,
+   "secs": 186.8,
+   "survivors": [
+    {
+     "edit": [
+      "-        let total_consumed = self.elements_from_next + self.elements_from_next_back;",
+      "+        let total_consumed = self.elements_from_next - self.elements_from_next_back;"
+     ],
+     "file": "src/pad_tail.rs",
+     "real": true,
+     "gap": "pad-using-size-hint-after-next-back",
+     "why": "After `let mut it = (0..2).pad_using(5, |i| i); it.next_back();`, `size_hint()` or `len()` computes 0 - 1, which panics with overflow checks on and otherwise wraps and returns (2, Some(2)) although 4 elements remain."
+    }
+   ]
+  },
+  "wait_60_secs": 104.1
+ },
+ {
+  "name": "ripgrep-109c400",
+  "repo": "BurntSushi/ripgrep",
+  "base": "13e024427a291fc90c1d7310d00b5f6218fe3aef",
+  "head": "109c400704e514fdc5cd951011b7354f3ef528a1",
+  "changed_lines": 69,
+  "saboteur": [
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 2,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 60.8,
+    "survivors": [
+     {
+      "edit": [
+       "-                Some(':') if self.peek() == Some(']') => {",
+       "+                Some(':') => {"
+      ],
+      "file": "crates/globset/src/glob.rs",
+      "real": true,
+      "gap": "posix-lookalike-falls-back-to-plain-class",
+      "why": "`[[:a:b]` is a plain class of `[`, `:`, `a`, `b`, but the edit ends the name at the second `:`, swallows `b` and leaves only `[`, so \"a\" no longer matches."
+     },
+     {
+      "edit": [
+       "-                '[' if !in_range && self.peek() == Some(':') => {",
+       "+                '[' if self.peek() == Some(':') => {"
+      ],
+      "file": "crates/globset/src/glob.rs",
+      "real": true,
+      "gap": "range-ending-in-open-bracket",
+      "why": "In `[A-[:]` the `[` before `:` no longer ends the range A to `[`, so the class becomes `A`, `[`, `:` and \"B\" no longer matches."
+     },
+     {
+      "edit": [
+       "-                    self.chars = saved_chars;"
+      ],
+      "file": "crates/globset/src/glob.rs",
+      "real": true,
+      "gap": "posix-lookalike-falls-back-to-plain-class",
+      "why": "The scanned characters are not given back, so `[[:a:b]` loses `:` and `a` and no longer matches \"a\", and the valid glob `[[:a]` fails with an unclosed class error."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 3,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 59.6,
+    "survivors": [
+     {
+      "edit": [
+       "-                '[' if !in_range && self.peek() == Some(':') => {",
+       "+                '[' if self.peek() == Some(':') => {"
+      ],
+      "file": "crates/globset/src/glob.rs",
+      "real": true,
+      "gap": "range-ending-in-open-bracket",
+      "why": "In `[A-[:]` the `[` before `:` no longer ends the range A to `[`, so the class becomes `A`, `[`, `:` and \"B\" no longer matches."
+     },
+     {
+      "edit": [
+       "-                    self.chars = saved_chars;"
+      ],
+      "file": "crates/globset/src/glob.rs",
+      "real": true,
+      "gap": "posix-lookalike-falls-back-to-plain-class",
+      "why": "The scanned characters are not given back, so `[[:a:b]` loses `:` and `a` and no longer matches \"a\", and the valid glob `[[:a]` fails with an unclosed class error."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 3,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 54.3,
+    "survivors": [
+     {
+      "edit": [
+       "-                '[' if !in_range && self.peek() == Some(':') => {",
+       "+                '[' if self.peek() == Some(':') => {"
+      ],
+      "file": "crates/globset/src/glob.rs",
+      "real": true,
+      "gap": "range-ending-in-open-bracket",
+      "why": "In `[A-[:]` the `[` before `:` no longer ends the range A to `[`, so the class becomes `A`, `[`, `:` and \"B\" no longer matches."
+     },
+     {
+      "edit": [
+       "-                    self.chars = saved_chars;"
+      ],
+      "file": "crates/globset/src/glob.rs",
+      "real": true,
+      "gap": "posix-lookalike-falls-back-to-plain-class",
+      "why": "The scanned characters are not given back, so `[[:a:b]` loses `:` and `a` and no longer matches \"a\", and the valid glob `[[:a]` fails with an unclosed class error."
+     }
+    ]
+   }
+  ],
+  "cargo-mutants": {
+   "mutants": 34,
+   "killed": 23,
+   "timed_out": 0,
+   "rejected": 0,
+   "secs": 166.2,
+   "survivors": [
+    {
+     "edit": [
+      "-        \"cntrl\" => &[('\\x00', '\\x1f'), ('\\x7f', '\\x7f')],",
+      "+"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": true,
+     "gap": "untested-posix-class-names",
+     "why": "`[[:cntrl:]]` is documented as supported, but it becomes a class that holds only `[`, so it no longer matches \"\\x01\" and wrongly matches \"[\"."
+    },
+    {
+     "edit": [
+      "-                Some(c) if c.is_ascii_lowercase() && name.len() < 8 => {",
+      "+                Some(c) if c.is_ascii_lowercase() && name.len() <= 8 => {"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": false,
+     "gap": "posix-name-length-limit",
+     "why": "Only an unknown name of exactly 9 letters such as `[[:abcdefghi:]]` changes, and it is then handled like every shorter unknown name, so the result for this malformed glob cannot be called wrong; all valid names have at most 6 letters."
+    },
+    {
+     "edit": [
+      "-        \"blank\" => &[('\\t', '\\t'), (' ', ' ')],",
+      "+"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": true,
+     "gap": "untested-posix-class-names",
+     "why": "`[[:blank:]]` is documented as supported, but it becomes a class that holds only `[`, so it no longer matches \" \" or a tab."
+    },
+    {
+     "edit": [
+      "-                Some(c) if c.is_ascii_lowercase() && name.len() < 8 => {",
+      "+                Some(c) if c.is_ascii_lowercase() || name.len() < 8 => {"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": true,
+     "gap": "posix-name-stops-at-non-letter",
+     "why": "In `[[:a][[:digit:]]` the name scan runs over the first `]` up to the later `:]` and drops everything between, so the glob becomes a class of only `[` and no longer matches \"a5\"."
+    },
+    {
+     "edit": [
+      "-                '[' if !in_range && self.peek() == Some(':') => {",
+      "+                '[' if true => {"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": true,
+     "gap": "range-ending-in-open-bracket",
+     "why": "In `[A-[]` or `[A-[:]` the `[` no longer ends the range A to `[`, so the class holds only the single characters and \"B\" no longer matches."
+    },
+    {
+     "edit": [
+      "-        \"graph\" => &[('!', '~')],",
+      "+"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": true,
+     "gap": "untested-posix-class-names",
+     "why": "`[[:graph:]]` is documented as supported, but it becomes a class that holds only `[`, so it no longer matches \"a\"."
+    },
+    {
+     "edit": [
+      "-        \"print\" => &[(' ', '~')],",
+      "+"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": true,
+     "gap": "untested-posix-class-names",
+     "why": "`[[:print:]]` is documented as supported, but it becomes a class that holds only `[`, so it no longer matches \"a\"."
+    },
+    {
+     "edit": [
+      "-                Some(c) if c.is_ascii_lowercase() && name.len() < 8 => {",
+      "+                Some(c) if true => {"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": true,
+     "gap": "posix-name-stops-at-non-letter",
+     "why": "In `[[:a][[:digit:]]` the name scan accepts any character up to the later `:]` and drops everything between, so the glob becomes a class of only `[` and no longer matches \"a5\"."
+    },
+    {
+     "edit": [
+      "-        \"punct\" => &[('!', '/'), (':', '@'), ('[', '`'), ('{', '~')],",
+      "+"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": true,
+     "gap": "untested-posix-class-names",
+     "why": "`[[:punct:]]` is documented as supported, but it becomes a class that holds only `[`, so it no longer matches \"!\"."
+    },
+    {
+     "edit": [
+      "-                '[' if !in_range && self.peek() == Some(':') => {",
+      "+                '[' if !in_range || self.peek() == Some(':') => {"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": true,
+     "gap": "range-ending-in-open-bracket",
+     "why": "In `[A-[:]` the new arm is taken inside a range because `:` follows, so the range A to `[` is lost and \"B\" no longer matches; a `[` outside a range is still a literal."
+    },
+    {
+     "edit": [
+      "-                Some(':') if self.peek() == Some(']') => {",
+      "+                Some(':') if true => {"
+     ],
+     "file": "crates/globset/src/glob.rs",
+     "real": true,
+     "gap": "posix-lookalike-falls-back-to-plain-class",
+     "why": "`[[:a:b]` is a plain class of `[`, `:`, `a`, `b`, but the edit ends the name at the second `:`, swallows `b` and leaves only `[`, so \"a\" no longer matches."
+    }
+   ]
+  },
+  "wait_60_secs": 84.9
+ },
+ {
+  "name": "ripgrep-3860ead",
+  "repo": "BurntSushi/ripgrep",
+  "base": "a75574dea43e7d8a9ae8058d186081825dc7d8c9",
+  "head": "3860ead1e5b8ea614ef417b28f8e0ab869ab91f4",
+  "changed_lines": 56,
+  "saboteur": [
+   {
+    "verdict": "PASS",
+    "mutants": 5,
+    "killed": 5,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 76.9,
+    "survivors": []
+   },
+   {
+    "verdict": "PASS",
+    "mutants": 5,
+    "killed": 5,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 76.6,
+    "survivors": []
+   },
+   {
+    "verdict": "PASS",
+    "mutants": 5,
+    "killed": 5,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 80.3,
+    "survivors": []
+   }
+  ],
+  "cargo-mutants": {
+   "mutants": 35,
+   "killed": 32,
+   "timed_out": 1,
+   "rejected": 1,
+   "secs": 155.4,
+   "survivors": [
+    {
+     "edit": [
+      "-            if submatch_end > 0 && remaining[submatch_end - 1].end > end {",
+      "+            if submatch_end >= 0 && remaining[submatch_end - 1].end > end {"
+     ],
+     "file": "crates/printer/src/json.rs",
+     "real": true,
+     "gap": "json-match-line-without-submatches",
+     "why": "With `rg --json -v foo` on a file with a line that lacks `foo`, the inverted match has no submatches, so submatch_end is 0 and `remaining[submatch_end - 1]` panics instead of printing a match message with empty submatches."
+    }
+   ]
+  },
+  "wait_60_secs": 106.8
+ },
+ {
+  "name": "ripgrep-76b7708",
+  "repo": "BurntSushi/ripgrep",
+  "base": "96fbf60f427d206681e013dbadb0cff962460b1d",
+  "head": "76b7708a797f84a9c8c781854358dadd08ad536b",
+  "changed_lines": 155,
+  "saboteur": [
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 3,
+    "timed_out": 1,
+    "rejected": 0,
+    "secs": 116.1,
+    "survivors": [
+     {
+      "edit": [
+       "-            magic: None,",
+       "+            magic: Some(b\"\"),"
+      ],
+      "file": "crates/cli/src/decompress.rs",
+      "real": true,
+      "gap": "custom-matcher-build-by-magic",
+      "why": "Library use: with a matcher built with defaults(false) and associate(\"*.foo\", \"gzip\", [\"-d\", \"-c\"]), build_by_magic on a plain file \"notes.txt\" should return Ok(None), but the empty magic matches every header, so gzip is run on the plain file and reading fails."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 2,
+    "timed_out": 1,
+    "rejected": 0,
+    "secs": 112.1,
+    "survivors": [
+     {
+      "edit": [
+       "-            magic: None,",
+       "+            magic: Some(b\"\"),"
+      ],
+      "file": "crates/cli/src/decompress.rs",
+      "real": true,
+      "gap": "custom-matcher-build-by-magic",
+      "why": "Library use: with a matcher built with defaults(false) and associate(\"*.foo\", \"gzip\", [\"-d\", \"-c\"]), build_by_magic on a plain file \"notes.txt\" should return Ok(None), but the empty magic matches every header, so gzip is run on the plain file and reading fails."
+     },
+     {
+      "edit": [
+       "-            let Some(magic) = decomp_cmd.magic else { continue };",
+       "+            let Some(magic) = decomp_cmd.magic else { return None };"
+      ],
+      "file": "crates/cli/src/decompress.rs",
+      "real": true,
+      "gap": "zstd-by-magic",
+      "why": "`rg -z Sherlock sherlock` on a zstd file (or a .Z file) without an extension finds nothing, because the lookup stops at the lzma rule, which has no magic, before it reaches the zstd and compress rules."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 2,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 53.6,
+    "survivors": [
+     {
+      "edit": [
+       "-            magic: None,",
+       "+            magic: Some(b\"\"),"
+      ],
+      "file": "crates/cli/src/decompress.rs",
+      "real": true,
+      "gap": "custom-matcher-build-by-magic",
+      "why": "Library use: with a matcher built with defaults(false) and associate(\"*.foo\", \"gzip\", [\"-d\", \"-c\"]), build_by_magic on a plain file \"notes.txt\" should return Ok(None), but the empty magic matches every header, so gzip is run on the plain file and reading fails."
+     },
+     {
+      "edit": [
+       "-            self.matcher.command_by_magic(&header[..header_len])",
+       "+            self.matcher.command_by_magic(&header[..header_len.min(4)])"
+      ],
+      "file": "crates/cli/src/decompress.rs",
+      "real": true,
+      "gap": "xz-by-magic",
+      "why": "`rg -z Sherlock sherlock` on an xz file without an extension finds nothing, because the 6-byte xz magic can never match a header cut to 4 bytes and the raw compressed bytes are searched."
+     },
+     {
+      "edit": [
+       "-            let Some(magic) = decomp_cmd.magic else { continue };",
+       "+            let Some(magic) = decomp_cmd.magic else { break };"
+      ],
+      "file": "crates/cli/src/decompress.rs",
+      "real": true,
+      "gap": "zstd-by-magic",
+      "why": "`rg -z Sherlock sherlock` on a zstd file (or a .Z file) without an extension finds nothing, because the loop breaks at the lzma rule, which has no magic, before it reaches the zstd and compress rules."
+     }
+    ]
+   }
+  ],
+  "cargo-mutants": {
+   "mutants": 22,
+   "killed": 13,
+   "timed_out": 2,
+   "rejected": 5,
+   "secs": 133.6,
+   "survivors": [
+    {
+     "edit": [
+      "-        let glob = glob.to_string();",
+      "-        let bin = try_resolve_binary(Path::new(program.as_ref()))?;",
+      "-        let args =",
+      "-            args.into_iter().map(|a| a.as_ref().to_os_string()).collect();",
+      "-        self.commands.push(DecompressionCommand {",
+      "-            glob,",
+      "-            magic: None,",
+      "-            bin,",
+      "-            args,",
+      "-        });",
+      "-        Ok(self)",
+      "+        Ok(Box::leak(Box::new(Default::default())))"
+     ],
+     "file": "crates/cli/src/decompress.rs",
+     "real": true,
+     "gap": "custom-association-applied",
+     "why": "Library use: after builder.try_associate(\"*.foo\", \"gzip\", [\"-d\", \"-c\"]) the built matcher has no command for \"a.foo\", so the file is not decompressed; an unknown program also no longer gives try_associate's documented error."
+    },
+    {
+     "edit": [
+      "-        self.commands.iter().any(|cmd| cmd.magic.is_some())",
+      "+        true"
+     ],
+     "file": "crates/cli/src/decompress.rs",
+     "real": true,
+     "gap": "custom-matcher-build-by-magic",
+     "why": "Library use: with a matcher that has no magic rules (defaults(false) plus associate), build_by_magic opens the file and returns Ok(Some(passthru reader)), or an error for a missing path, where the public documentation promises Ok(None); the rg program itself is not affected."
+    }
+   ]
+  },
+  "wait_60_secs": 146.1
+ },
+ {
+  "name": "toml-85761c4",
+  "repo": "toml-rs/toml",
+  "base": "5edb4770ad2976d1af880a23f90a43c2a963c2e2",
+  "head": "85761c401d750cc8341f1de7d37e9f553091e8db",
+  "changed_lines": 75,
+  "saboteur": [
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 2,
+    "killed": 0,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 42.7,
+    "survivors": [
+     {
+      "edit": [
+       "-                kind",
+       "+                ScalarKind::String"
+      ],
+      "file": "crates/toml_parser/src/decoder/scalar.rs",
+      "real": true,
+      "gap": "signed-leading-dot-kind",
+      "why": "For `a = +.5`, `Raw::decode_scalar` returns the kind String and `DeTable::parse_recoverable` returns an empty string value, instead of the kind Float that `.5` and other mistyped numbers get."
+     },
+     {
+      "edit": [
+       "-            if ensure_float(stream, raw, error) {",
+       "+            if !ensure_float(stream, raw, error) {"
+      ],
+      "file": "crates/toml_parser/src/decoder/scalar.rs",
+      "real": false,
+      "gap": "invalid-float-recovered-text",
+      "why": "A scalar that starts with `.` never has mantissa digits, so ensure_float always reports an error and returns false; the edit only fills the recovered text with `.5` instead of leaving it empty, and may add a correct underscore error."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 1,
+    "timed_out": 0,
+    "rejected": 2,
+    "secs": 49.2,
+    "survivors": [
+     {
+      "edit": [
+       "-        is_valid &= ensure_dec_uint(&mut value, raw, true, \"invalid fraction\", error);",
+       "+        is_valid = ensure_dec_uint(&mut value, raw, true, \"invalid fraction\", error);"
+      ],
+      "file": "crates/toml_parser/src/decoder/scalar.rs",
+      "real": false,
+      "gap": "invalid-float-recovered-text",
+      "why": "For `03.14` the 'unexpected leading zero' error is still reported, so parsing fails the same way; only the best-effort recovered text becomes `03.14` instead of empty, which is not wrong."
+     },
+     {
+      "edit": [
+       "-        is_valid = false;",
+       "+        is_valid = true;"
+      ],
+      "file": "crates/toml_parser/src/decoder/scalar.rs",
+      "real": false,
+      "gap": "invalid-float-recovered-text",
+      "why": "For `1.2.3` the 'invalid float' error is still reported just before this line, so parsing fails the same way; only the best-effort recovered text is `1.2.3` instead of empty, which is not wrong."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 4,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 53.9,
+    "survivors": [
+     {
+      "edit": [
+       "-            is_valid = false;"
+      ],
+      "file": "crates/toml_parser/src/decoder/scalar.rs",
+      "real": false,
+      "gap": "invalid-float-recovered-text",
+      "why": "For `03.14` the 'unexpected leading zero' error is still reported just before this line, so parsing fails the same way; only the best-effort recovered text is `03.14` instead of empty, which is not wrong."
+     }
+    ]
+   }
+  ],
+  "cargo-mutants": {
+   "mutants": 22,
+   "killed": 14,
+   "timed_out": 0,
+   "rejected": 4,
+   "secs": 95.0,
+   "survivors": [
+    {
+     "edit": [
+      "-        is_valid &= ensure_dec_uint(&mut value, raw, true, \"invalid fraction\", error);",
+      "+        is_valid |= ensure_dec_uint(&mut value, raw, true, \"invalid fraction\", error);"
+     ],
+     "file": "crates/toml_parser/src/decoder/scalar.rs",
+     "real": false,
+     "gap": "invalid-float-recovered-text",
+     "why": "For `1.` the 'invalid fraction' error is still reported first, so parsing fails the same way; only the best-effort text given back next to the error becomes `1.` instead of empty, which is not wrong."
+    },
+    {
+     "edit": [
+      "-            b'd' | b'D' => {",
+      "-                if value.contains(\" \") {",
+      "-                    // Only datetimes can have a space",
+      "-                    return decode_invalid(raw, output, error);",
+      "-                }",
+      "-                if signed {",
+      "-                    error.report_error(",
+      "-                        ParseError::new(\"integers with a radix cannot be signed\")",
+      "-                            .with_context(Span::new_unchecked(0, raw.len()))",
+      "-                            .with_expected(&[])",
+      "-                            .with_unexpected(Span::new_unchecked(0, 1)),",
+      "-                    );",
+      "-                }",
+      "-                let radix = IntegerRadix::Dec;",
+      "-                let kind = ScalarKind::Integer(radix);",
+      "-                let stream = &value[2..];",
+      "-                error.report_error(",
+      "-                    ParseError::new(\"redundant integer number prefix\")",
+      "-                        .with_context(Span::new_unchecked(0, raw.len()))",
+      "-                        .with_expected(&[])",
+      "-                        .with_unexpected(Span::new_unchecked(0, 2)),",
+      "-                );",
+      "-                if ensure_radixed_value(stream, raw, radix, error) {",
+      "-                    decode_float_or_integer(stream, raw, kind, output, error)",
+      "-                } else {",
+      "-                    kind",
+      "-                }",
+      "-            }",
+      "+"
+     ],
+     "file": "crates/toml_parser/src/decoder/scalar.rs",
+     "real": true,
+     "gap": "redundant-decimal-prefix-error",
+     "why": "For `a = 0d10` the user gets 'string values must be quoted' and a recovered string instead of 'redundant integer number prefix' and an integer."
+    },
+    {
+     "edit": [
+      "-        is_valid &= ensure_dec_uint(&mut value, raw, true, \"invalid exponent\", error);",
+      "+        is_valid |= ensure_dec_uint(&mut value, raw, true, \"invalid exponent\", error);"
+     ],
+     "file": "crates/toml_parser/src/decoder/scalar.rs",
+     "real": false,
+     "gap": "invalid-float-recovered-text",
+     "why": "For `1e` the 'invalid exponent' error is still reported, so parsing fails the same way; only the best-effort recovered text becomes `1e` instead of empty, which is not wrong."
+    },
+    {
+     "edit": [
+      "-    is_valid &= ensure_dec_uint(&mut value, raw, false, \"invalid mantissa\", error);",
+      "+    is_valid |= ensure_dec_uint(&mut value, raw, false, \"invalid mantissa\", error);"
+     ],
+     "file": "crates/toml_parser/src/decoder/scalar.rs",
+     "real": false,
+     "gap": "invalid-float-recovered-text",
+     "why": "For `.5` or `03.14` the mantissa error is still reported, so parsing fails the same way; only the best-effort recovered text is filled instead of empty, which is not wrong."
+    }
+   ]
+  },
+  "wait_60_secs": 77.8
+ },
+ {
+  "name": "toml-ab695e6",
+  "repo": "toml-rs/toml",
+  "base": "d7ff371870245775dc825fdf69d11587e49c1386",
+  "head": "ab695e6bab7e16fabb89f9624153b3d83ba361e1",
+  "changed_lines": 111,
+  "saboteur": [
+   {
+    "verdict": "PASS",
+    "mutants": 5,
+    "killed": 5,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 61.2,
+    "survivors": []
+   },
+   {
+    "verdict": "PASS",
+    "mutants": 5,
+    "killed": 5,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 61.1,
+    "survivors": []
+   },
+   {
+    "verdict": "PASS",
+    "mutants": 5,
+    "killed": 5,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 70.7,
+    "survivors": []
+   }
+  ],
+  "cargo-mutants": {
+   "mutants": 37,
+   "killed": 29,
+   "timed_out": 2,
+   "rejected": 5,
+   "secs": 184.9,
+   "survivors": [
+    {
+     "edit": [
+      "-                        0x22 => {} // double quote handled earlier",
+      "+                         // double quote handled earlier"
+     ],
+     "file": "crates/toml_writer/src/string.rs",
+     "real": false,
+     "gap": "redundant-double-quote-arm",
+     "why": "Without the empty 0x22 arm, byte 0x22 fails the guard `c <= 0x1f || c == 0x7f` and falls to the equally empty `_ => {}` arm, so the output is the same for every input."
+    }
+   ]
+  },
+  "wait_60_secs": 88.2
+ },
+ {
+  "name": "zoxide-c479cc8",
+  "repo": "ajeetdsouza/zoxide",
+  "base": "9a6d2d4cecb9b31c989fc9db4f15b3f7be48333a",
+  "head": "c479cc829442f9487170c19ef8b8a73c9a781b0c",
+  "changed_lines": 109,
+  "saboteur": [
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 0,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 23.3,
+    "survivors": [
+     {
+      "edit": [
+       "-        if version != VERSION {",
+       "+        if version > VERSION {"
+      ],
+      "file": "src/db/mod.rs",
+      "real": false,
+      "gap": "legacy-old-version",
+      "why": "Only a db.zo with header 0 to 2 and an otherwise valid version 3 body differs; the header was introduced at version 3, headerless older files still fail to decode with the same message, so no real file is misread."
+     },
+     {
+      "edit": [
+       "-            let rank = dir.rank.clamp(MIN_RANK, MAX_RANK);",
+       "+            let rank = dir.rank.max(MIN_RANK);"
+      ],
+      "file": "src/db/mod.rs",
+      "real": false,
+      "gap": "rank-upper-clamp-on-save",
+      "why": "A rank above the maximum is written unclamped, but every load clamps it to the same maximum, so each command behaves the same; only the raw column is wider."
+     },
+     {
+      "edit": [
+       "-        let path = path.trim_start();",
+       "+        let path = path.trim();"
+      ],
+      "file": "src/db/mod.rs",
+      "real": true,
+      "gap": "path-trailing-whitespace",
+      "why": "On Unix a directory named '/tmp/foo ' with a trailing space is loaded as '/tmp/foo', so queries miss it or return a different directory."
+     },
+     {
+      "edit": [
+       "-        if !errors.is_empty() {",
+       "+        if !errors.is_empty() && dirs.is_empty() {"
+      ],
+      "file": "src/db/mod.rs",
+      "real": true,
+      "gap": "mixed-valid-and-invalid-lines",
+      "why": "A db.txt with one valid and one malformed line loads without an error, and the next save silently deletes the malformed entry."
+     },
+     {
+      "edit": [
+       "-                return Self::try_new(path, bytes, |bytes| Self::deserialize_legacy(bytes), true)",
+       "+                return Self::try_new(path, bytes, |bytes| Self::deserialize_legacy(bytes), false)"
+      ],
+      "file": "src/db/mod.rs",
+      "real": false,
+      "gap": "legacy-migration-dirty-flag",
+      "why": "Every command that changes or sorts the data sets the dirty flag itself and writes all migrated entries; otherwise db.zo stays and is loaded again with the same result."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 0,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 22.2,
+    "survivors": [
+     {
+      "edit": [
+       "-        if rank.is_nan() {",
+       "+        if rank.is_sign_negative() {"
+      ],
+      "file": "src/db/mod.rs",
+      "real": true,
+      "gap": "nan-rank-rejected",
+      "why": "A db.txt line with rank `nan` is accepted instead of reported as a parse error, and the NaN score sorts that directory above all others and disables aging."
+     },
+     {
+      "edit": [
+       "-        let path = path.trim_start();",
+       "+        let path = path.trim();"
+      ],
+      "file": "src/db/mod.rs",
+      "real": true,
+      "gap": "path-trailing-whitespace",
+      "why": "On Unix a directory named '/tmp/foo ' with a trailing space is loaded as '/tmp/foo', so queries miss it or return a different directory."
+     },
+     {
+      "edit": [
+       "-        if line.trim().is_empty() {",
+       "+        if line.is_empty() {"
+      ],
+      "file": "src/db/mod.rs",
+      "real": true,
+      "gap": "whitespace-only-line",
+      "why": "A hand-edited db.txt with a line of only spaces or tabs is rejected with 'expected: <timestamp> <rank> <path>' and every command fails, instead of the line being skipped."
+     },
+     {
+      "edit": [
+       "-                return Self::try_new(path, bytes, |bytes| Self::deserialize_legacy(bytes), true)",
+       "+                return Self::try_new(path, bytes, |bytes| Self::deserialize_legacy(bytes), false)"
+      ],
+      "file": "src/db/mod.rs",
+      "real": false,
+      "gap": "legacy-migration-dirty-flag",
+      "why": "Every command that changes or sorts the data sets the dirty flag itself and writes all migrated entries; otherwise db.zo stays and is loaded again with the same result."
+     },
+     {
+      "edit": [
+       "-            let rank = dir.rank.clamp(MIN_RANK, MAX_RANK);",
+       "+            let rank = dir.rank.min(MAX_RANK);"
+      ],
+      "file": "src/db/mod.rs",
+      "real": false,
+      "gap": "rank-lower-clamp-on-save",
+      "why": "A rank below 0.01 is written as is, for example 0.00 after a decrement, but every load clamps it to 0.01, so each command behaves the same."
+     }
+    ]
+   },
+   {
+    "verdict": "SURVIVORS",
+    "mutants": 5,
+    "killed": 0,
+    "timed_out": 0,
+    "rejected": 0,
+    "secs": 22.3,
+    "survivors": [
+     {
+      "edit": [
+       "-        if rank.is_nan() {",
+       "+        if rank.is_sign_negative() {"
+      ],
+      "file": "src/db/mod.rs",
+      "real": true,
+      "gap": "nan-rank-rejected",
+      "why": "A db.txt line with rank `nan` is accepted instead of reported as a parse error, and the NaN score sorts that directory above all others and disables aging."
+     },
+     {
+      "edit": [
+       "-        if version != VERSION {",
+       "+        if version > VERSION {"
+      ],
+      "file": "src/db/mod.rs",
+      "real": false,
+      "gap": "legacy-old-version",
+      "why": "Only a db.zo with header 0 to 2 and an otherwise valid version 3 body differs; the header was introduced at version 3, headerless older files still fail to decode with the same message, so no real file is misread."
+     },
+     {
+      "edit": [
+       "-            if total > MAX_ERRORS {",
+       "+            if total >= MAX_ERRORS {"
+      ],
+      "file": "src/db/mod.rs",
+      "real": true,
+      "gap": "exactly-max-parse-errors",
+      "why": "A db.txt with exactly 8 malformed lines ends the error message with the false line '... and 0 more'."
+     },
+     {
+      "edit": [
+       "-        let path = path.trim_start();",
+       "+        let path = path.trim();"
+      ],
+      "file": "src/db/mod.rs",
+      "real": true,
+      "gap": "path-trailing-whitespace",
+      "why": "On Unix a directory named '/tmp/foo ' with a trailing space is loaded as '/tmp/foo', so queries miss it or return a different directory."
+     },
+     {
+      "edit": [
+       "-                return Self::try_new(path, bytes, |bytes| Self::deserialize_legacy(bytes), true)",
+       "+                return Self::try_new(path, bytes, |bytes| Self::deserialize_legacy(bytes), false)"
+      ],
+      "file": "src/db/mod.rs",
+      "real": false,
+      "gap": "legacy-migration-dirty-flag",
+      "why": "Every command that changes or sorts the data sets the dirty flag itself and writes all migrated entries; otherwise db.zo stays and is loaded again with the same result."
+     }
+    ]
+   }
+  ],
+  "cargo-mutants": {
+   "mutants": 33,
+   "killed": 11,
+   "timed_out": 0,
+   "rejected": 4,
+   "secs": 38.4,
+   "survivors": [
+    {
+     "edit": [
+      "-            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();",
+      "+            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 - dir.path.len() + 1).sum();"
+     ],
+     "file": "src/db/mod.rs",
+     "real": true,
+     "gap": "save-long-path",
+     "why": "Running `zoxide add` on a directory whose path is longer than 23 bytes makes the size hint underflow, so saving panics (subtract overflow in debug, capacity overflow in release)."
+    },
+    {
+     "edit": [
+      "-            if total > MAX_ERRORS {",
+      "+            if total == MAX_ERRORS {"
+     ],
+     "file": "src/db/mod.rs",
+     "real": true,
+     "gap": "many-parse-errors-truncated",
+     "why": "A db.txt with 9 or more malformed lines prints every error instead of the first 8 plus '... and N more', and exactly 8 adds a bogus '... and 0 more'."
+    },
+    {
+     "edit": [
+      "-            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();",
+      "+            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH * 1 + dir.path.len() + 1).sum();"
+     ],
+     "file": "src/db/mod.rs",
+     "real": false,
+     "gap": "size-hint-only",
+     "why": "Only the Vec capacity hint is one byte smaller per entry; the buffer grows and the output is identical."
+    },
+    {
+     "edit": [
+      "-        const MAX_SIZE: u64 = 32 << 20; // 32 MiB",
+      "+        const MAX_SIZE: u64 = 32 >> 20; // 32 MiB"
+     ],
+     "file": "src/db/mod.rs",
+     "real": true,
+     "gap": "legacy-migration",
+     "why": "The size limit becomes 0, so any valid db.zo from an older version fails to load with a parse error and every command fails after the upgrade."
+    },
+    {
+     "edit": [
+      "-            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();",
+      "+            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH - 1 + dir.path.len() + 1).sum();"
+     ],
+     "file": "src/db/mod.rs",
+     "real": false,
+     "gap": "size-hint-only",
+     "why": "Only the Vec capacity hint is two bytes smaller per entry, without underflow; the output is identical."
+    },
+    {
+     "edit": [
+      "-            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();",
+      "+            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() - 1).sum();"
+     ],
+     "file": "src/db/mod.rs",
+     "real": false,
+     "gap": "size-hint-only",
+     "why": "Only the Vec capacity hint is two bytes smaller per entry, and it cannot underflow because 22 is added first."
+    },
+    {
+     "edit": [
+      "-            if total > MAX_ERRORS {",
+      "+            if total >= MAX_ERRORS {"
+     ],
+     "file": "src/db/mod.rs",
+     "real": true,
+     "gap": "exactly-max-parse-errors",
+     "why": "A db.txt with exactly 8 malformed lines ends the error message with the false line '... and 0 more'."
+    },
+    {
+     "edit": [
+      "-            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();",
+      "+            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() * 1).sum();"
+     ],
+     "file": "src/db/mod.rs",
+     "real": false,
+     "gap": "size-hint-only",
+     "why": "Only the Vec capacity hint is one byte smaller per entry; the output is identical."
+    },
+    {
+     "edit": [
+      "-            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();",
+      "+            dirs.iter().map(|dir| COL_WIDTH - 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();"
+     ],
+     "file": "src/db/mod.rs",
+     "real": false,
+     "gap": "size-hint-only",
+     "why": "Only the Vec capacity hint is two bytes smaller per entry, without underflow; the output is identical."
+    },
+    {
+     "edit": [
+      "-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}",
+      "+            Err(e) if true => {}"
+     ],
+     "file": "src/db/mod.rs",
+     "real": true,
+     "gap": "legacy-db-read-error",
+     "why": "If db.zo exists but cannot be read, for example permission denied, zoxide silently starts with an empty database and the next `zoxide add` writes a db.txt that permanently hides the old data."
+    },
+    {
+     "edit": [
+      "-            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();",
+      "+            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 * dir.path.len() + 1).sum();"
+     ],
+     "file": "src/db/mod.rs",
+     "real": false,
+     "gap": "size-hint-only",
+     "why": "Only the Vec capacity hint is one byte smaller per entry; the output is identical."
+    },
+    {
+     "edit": [
+      "-        if version != VERSION {",
+      "+        if version == VERSION {"
+     ],
+     "file": "src/db/mod.rs",
+     "real": true,
+     "gap": "legacy-migration",
+     "why": "A valid version 3 db.zo is rejected as corrupted data, so every command fails after the upgrade."
+    },
+    {
+     "edit": [
+      "-            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();",
+      "+            dirs.iter().map(|dir| COL_WIDTH * 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();"
+     ],
+     "file": "src/db/mod.rs",
+     "real": false,
+     "gap": "size-hint-only",
+     "why": "Only the Vec capacity hint is one byte smaller per entry; the output is identical."
+    },
+    {
+     "edit": [
+      "-        const MAX_SIZE: u64 = 32 << 20; // 32 MiB",
+      "-        const VERSION: u32 = 3;",
+      "-        let (bytes_version, bytes_dirs) =",
+      "-            bytes.split_at_checked(size_of::<u32>()).context(\"corrupted data\")?;",
+      "-",
+      "-        let deserializer = &mut bincode::options().with_fixint_encoding().with_limit(MAX_SIZE);",
+      "-        let version: u32 = deserializer.deserialize(bytes_version)?;",
+      "-        if version != VERSION {",
+      "-            bail!(\"corrupted data\");",
+      "-        }",
+      "-        deserializer.deserialize(bytes_dirs).context(\"corrupted data\")",
+      "+        Ok(vec![])"
+     ],
+     "file": "src/db/mod.rs",
+     "real": true,
+     "gap": "legacy-migration",
+     "why": "A valid db.zo with entries is migrated to an empty database, so the user loses all directories after the upgrade."
+    },
+    {
+     "edit": [
+      "-            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();",
+      "+            dirs.iter().map(|dir| COL_WIDTH + 1 - COL_WIDTH + 1 + dir.path.len() + 1).sum();"
+     ],
+     "file": "src/db/mod.rs",
+     "real": false,
+     "gap": "size-hint-only",
+     "why": "The capacity hint becomes path length plus 3, which cannot underflow; the buffer grows and the output is identical."
+    },
+    {
+     "edit": [
+      "-            if total > MAX_ERRORS {",
+      "+            if total < MAX_ERRORS {"
+     ],
+     "file": "src/db/mod.rs",
+     "real": true,
+     "gap": "many-parse-errors-truncated",
+     "why": "A db.txt with one malformed line computes 1 - 8, which panics in debug and prints '... and 18446744073709551609 more' in release, and more than 8 errors are not truncated."
+    },
+    {
+     "edit": [
+      "-            dirs.iter().map(|dir| COL_WIDTH + 1 + COL_WIDTH + 1 + dir.path.len() + 1).sum();",
+      "+            dirs.iter().map(|dir| COL_WIDTH + 1 * COL_WIDTH + 1 + dir.path.len() + 1).sum();"
+     ],
+     "file": "src/db/mod.rs",
+     "real": false,
+     "gap": "size-hint-only",
+     "why": "Only the Vec capacity hint is one byte smaller per entry; the output is identical."
+    },
+    {
+     "edit": [
+      "-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}",
+      "+            Err(e) if true => {}"
+     ],
+     "file": "src/db/mod.rs",
+     "real": true,
+     "gap": "db-read-error",
+     "why": "If db.txt exists but cannot be read, for example permission denied, zoxide silently uses the old db.zo or an empty database, and the next save replaces db.txt and loses its entries."
+    }
+   ]
+  },
+  "wait_60_secs": 66.0
+ }
+]

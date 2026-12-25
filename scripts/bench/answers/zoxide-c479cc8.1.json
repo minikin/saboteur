@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/db/mod.rs",
+   "search": "return Self::try_new(path, bytes, |bytes| Self::deserialize_legacy(bytes), true)",
+   "replace": "return Self::try_new(path, bytes, |bytes| Self::deserialize_legacy(bytes), false)",
+   "rationale": "A migrated legacy database is not marked dirty, so save never writes the new file."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "        if !errors.is_empty() {",
+   "replace": "        if !errors.is_empty() && dirs.is_empty() {",
+   "rationale": "Corrupt lines are silently dropped whenever at least one other line parses."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "let rank = dir.rank.clamp(MIN_RANK, MAX_RANK);",
+   "replace": "let rank = dir.rank.max(MIN_RANK);",
+   "rationale": "The upper rank bound is no longer enforced when serializing."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "let path = path.trim_start();",
+   "replace": "let path = path.trim();",
+   "rationale": "Trailing whitespace that belongs to a directory name is stripped on load."
+  },
+  {
+   "file": "src/db/mod.rs",
+   "search": "        if version != VERSION {",
+   "replace": "        if version > VERSION {",
+   "rationale": "Older unsupported legacy database versions are accepted instead of rejected."
+  }
+ ]
+}
