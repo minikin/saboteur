@@ -2,6 +2,8 @@
 
 [cargo-mutants](https://crates.io/crates/cargo-mutants) changes Rust code by fixed rules. Saboteur asks an LLM for bugs. This page measures both on the same ten changes from six public Rust projects.
 
+Why cargo-mutants? Most projects of the author are in Rust, and cargo-mutants works only with Rust. Saboteur works with any language, but its speed was measured only on Rust.
+
 **Saboteur needed half the time: 13 minutes in place of 26 for all ten changes.** It also left 20 survivors to read in place of 48. cargo-mutants found more missing tests in one run, 20 against 16.
 
 That is a deliberate choice. Saboteur tests a few bugs, so it is fast enough for every task and every pull request. cargo-mutants tries everything and needs more time, so on a large project you may run it once a week. The two mostly find different missing tests, so use both.

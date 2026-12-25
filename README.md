@@ -1,6 +1,8 @@
 # saboteur
 
-Mutation testing for the lines you just changed, with bugs written by an LLM.
+Mutation testing for the lines you just changed, in any language, with bugs written by an LLM.
+
+**Works with any language:** the LLM reads the code and writes the bugs, and one config file names your test commands. There are ready configs for [Python, TypeScript, Go and Rust](examples).
 
 **Fast enough for every task, in half the time of cargo-mutants:** 13 minutes in place of 26 for ten changes in six public Rust projects, without the wait for the LLM. With a wait of 60 seconds for each change, it still takes 36% less time. [See every change](docs/comparison.md#time).
 
@@ -27,7 +29,7 @@ Mutation testing for the lines you just changed, with bugs written by an LLM.
 
 Coverage tells you which lines your tests run. It does not tell you whether they would notice a bug there. Saboteur checks that: it reads a git diff, asks an LLM for small realistic bugs in the changed lines, and runs your tests against each one. When the tests still pass, the bug survived and the run fails.
 
-It works with any language, any test runner and any LLM. Those are commands in one config file, not code in this tool.
+Your language, test runner and LLM are commands in one config file, not code in this tool. [Add a language](docs/languages.md) shows how to write one.
 
 ## Fast on every task, thorough once a week
 
@@ -35,11 +37,12 @@ Mutation testing takes a lot of time, because each bug needs its own build and t
 
 | | saboteur | cargo-mutants |
 | --- | --- | --- |
+| Languages | Any | Rust |
 | Run it | For every task and every pull request | On a large project, about once a week |
 | It tests | Up to five bugs in the changed lines | Every place where a rule fits, also in the whole project |
-| You get | An answer in half the time | More missing tests |
+| You get | An answer in half the time, measured on Rust | More missing tests |
 
-Use both: saboteur saves time each day, and cargo-mutants finds what it missed. [The measured numbers](#compared-with-cargo-mutants) are below.
+In a Rust project, use both: saboteur saves time each day, and cargo-mutants finds what it missed. [The measured numbers](#compared-with-cargo-mutants) are below.
 
 ## Two commands
 
@@ -166,6 +169,8 @@ jobs:
 When the code changed after step 2, the bugs no longer fit and the job fails. An old plan cannot pass. [Run in CI without an LLM](docs/ci.md) has the details.
 
 ## Compared with cargo-mutants
+
+Why cargo-mutants? Most projects of saboteur's author are in Rust, and cargo-mutants works only with Rust. So these numbers are from Rust projects. Saboteur works the same way in other languages, but its speed there is not measured.
 
 **Half the time, and less than half the survivors to read.** Measured on ten changes in six public Rust projects, on the changed lines only, with the full test suite:
 
