@@ -23,7 +23,7 @@ Saboteur and cargo-crap are required checks on its own pull requests.
 - `next` in the report has the next step, the ids of the open mutants, and the command to run again.
 - With `exit-code`, a JUnit XML file at `{report}` names the failed tests.
 - `saboteur guide` prints a guide for coding agents that matches the installed version and needs no network.
-- A kill in `check` needs two failures of the same test command. A failure that does not repeat gives `flaky: true` in the report and does not count.
+- A kill in `check` needs two failures of the same test command, and one test must have failed twice when the tests have names. A failure that does not repeat gives `flaky: true` in the report and does not count.
 - `check` skips the last clean run when a mutant survived. `kills_confirmed` in the report says whether that run happened.
 - The terminal shows each open bug with its place and edit, the output of a command that blocked the run, and the next step. Verdicts are spelled as in the report, such as `SURVIVORS`.
 - A `PASS` prints the number of dismissed mutants, and the changed files without a killed mutant.
@@ -31,4 +31,8 @@ Saboteur and cargo-crap are required checks on its own pull requests.
 - Equal `--base` and `--head` are an error with exit code 2.
 - `--out` refuses an existing file that is not a saboteur report.
 - When one LLM call fails, the answers for other files stay in the plan.
+- A survivor stays open when its code moves to another changed file, or when its file is renamed.
+- A changed file without a line to mutate is still built and tested beside other changes. When no test ran in its target, the run is `BLOCKED` until a reviewer dismisses the change.
+- With `language = "rust"`, saboteur uses its own build folder when your Cargo settings send all builds to one folder. A build from your editor cannot replace a mutant.
+- The Rust example sets `--cap-lints=warn`, so a denied warning does not reject a mutant. This replaces the `rustflags` of your Cargo config.
 - The Rust example builds each mutant once, for the check and for both test commands.
