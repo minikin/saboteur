@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "'[' if !in_range && self.peek() == Some(':') => {",
+   "replace": "'[' if self.peek() == Some(':') => {",
+   "rationale": "A '[:' appearing as the end of a range is wrongly parsed as a POSIX class instead of the range's upper bound."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "                    // Not a valid POSIX class, restore state\n                    self.chars = saved_chars;\n",
+   "replace": "                    // Not a valid POSIX class, restore state\n",
+   "rationale": "An invalid POSIX class no longer rewinds the input, so the consumed characters are lost."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "Some(c) if c.is_ascii_lowercase() && name.len() < 8 => {",
+   "replace": "Some(c) if c.is_ascii_lowercase() && name.len() < 5 => {",
+   "rationale": "The name length limit is too small, so the six-letter class xdigit is rejected."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "                        // Not a valid POSIX class, treat '[' as literal\n                        ranges.push(('[', '['));\n",
+   "replace": "                        // Not a valid POSIX class, treat '[' as literal\n",
+   "rationale": "The literal '[' is dropped from the class when the POSIX syntax is invalid."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "\"space\" => &[('\\t', '\\r'), (' ', ' ')],",
+   "replace": "\"space\" => &[('\\t', '\\n'), (' ', ' ')],",
+   "rationale": "The space class omits vertical tab, form feed and carriage return."
+  }
+ ]
+}

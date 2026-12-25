@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "src/pad_tail.rs",
+   "search": "        } else if let Some(e) = self.iter.next() {\n            self.elements_from_next += 1;\n            Some(e)",
+   "replace": "        } else if let Some(e) = self.iter.next() {\n            Some(e)",
+   "rationale": "Items taken from the inner iterator are no longer counted toward the required length, so too much padding is produced."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "            let e = (self.filler)(self.elements_from_next);",
+   "replace": "            let e = (self.filler)(self.elements_from_next + self.elements_from_next_back);",
+   "rationale": "The front filler receives the wrong index once elements have been taken from the back."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "        if self.iter.len() < elements_remaining {",
+   "replace": "        if self.iter.len() <= elements_remaining {",
+   "rationale": "When the inner length exactly equals the remaining count, a filler value is returned instead of the real last item."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "                self.elements_required - self.elements_from_next_back,",
+   "replace": "                self.elements_required - total_consumed - 1,",
+   "rationale": "The back filler index is shifted by the number of elements already taken from the front."
+  },
+  {
+   "file": "src/pad_tail.rs",
+   "search": "        let upper_bound = high.map(|h| h.max(elements_remaining));",
+   "replace": "        let upper_bound = high.map(|h| h.max(self.elements_required));",
+   "rationale": "The upper size bound ignores elements already consumed, overstating the remaining length."
+  }
+ ]
+}

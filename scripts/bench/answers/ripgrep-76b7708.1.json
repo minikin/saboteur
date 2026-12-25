@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "self.commands.iter().any(|cmd| cmd.magic.is_some())",
+   "replace": "self.commands.iter().all(|cmd| cmd.magic.is_some())",
+   "rationale": "Magic sniffing is disabled for matchers that mix magic and non-magic rules, including the default one."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "            return Ok(Some(DecompressionReader::new_passthru_file(\n                file, header, header_len,\n            )));\n        };",
+   "replace": "            return Ok(Some(DecompressionReader::new_passthru_file(\n                file, header, 0,\n            )));\n        };",
+   "rationale": "The already consumed header bytes are lost when an unrecognized file is passed through."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "            self.header_pos += len;",
+   "replace": "            self.header_pos = len;",
+   "rationale": "The header position is wrong when the header is drained over several small reads, so bytes are repeated."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "            magic: None,\n            bin,\n            args,",
+   "replace": "            magic: Some(b\"\"),\n            bin,\n            args,",
+   "rationale": "User-associated commands get an empty magic number that matches every file header."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "            if header.starts_with(magic) {\n                let mut cmd = Command::new(&decomp_cmd.bin);\n                cmd.args(&decomp_cmd.args);",
+   "replace": "            if header.starts_with(magic) {\n                let mut cmd = Command::new(&decomp_cmd.bin);\n                cmd.args(decomp_cmd.args.iter().skip(1));",
+   "rationale": "The first decompression argument is dropped only for commands selected by magic number."
+  }
+ ]
+}

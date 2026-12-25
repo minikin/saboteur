@@ -1,0 +1,62 @@
+[
+ {
+  "name": "bat-6822c4b",
+  "repo": "sharkdp/bat",
+  "base": "dc4bae36f68bffc2d99da18c4e4b54a98a8587e8",
+  "head": "6822c4b22e8fda8008b1ef23a820de6e846047f6"
+ },
+ {
+  "name": "bat-9ad18d4",
+  "repo": "sharkdp/bat",
+  "base": "c3fe143626d09b6b276093dc34fc44c51b17a9a9",
+  "head": "9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032"
+ },
+ {
+  "name": "eza-42ffb5f",
+  "repo": "eza-community/eza",
+  "base": "45ea61cef560daace483117abf26d0c742d4ae01",
+  "head": "42ffb5f583579d06ffe25dcc096306164431c550"
+ },
+ {
+  "name": "itertools-6c2e8f6",
+  "repo": "rust-itertools/itertools",
+  "base": "417b526a06d22ba0dad863d2924d47163effacb4",
+  "head": "6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1"
+ },
+ {
+  "name": "ripgrep-109c400",
+  "repo": "BurntSushi/ripgrep",
+  "base": "13e024427a291fc90c1d7310d00b5f6218fe3aef",
+  "head": "109c400704e514fdc5cd951011b7354f3ef528a1"
+ },
+ {
+  "name": "ripgrep-3860ead",
+  "repo": "BurntSushi/ripgrep",
+  "base": "a75574dea43e7d8a9ae8058d186081825dc7d8c9",
+  "head": "3860ead1e5b8ea614ef417b28f8e0ab869ab91f4"
+ },
+ {
+  "name": "ripgrep-76b7708",
+  "repo": "BurntSushi/ripgrep",
+  "base": "96fbf60f427d206681e013dbadb0cff962460b1d",
+  "head": "76b7708a797f84a9c8c781854358dadd08ad536b"
+ },
+ {
+  "name": "toml-85761c4",
+  "repo": "toml-rs/toml",
+  "base": "5edb4770ad2976d1af880a23f90a43c2a963c2e2",
+  "head": "85761c401d750cc8341f1de7d37e9f553091e8db"
+ },
+ {
+  "name": "toml-ab695e6",
+  "repo": "toml-rs/toml",
+  "base": "d7ff371870245775dc825fdf69d11587e49c1386",
+  "head": "ab695e6bab7e16fabb89f9624153b3d83ba361e1"
+ },
+ {
+  "name": "zoxide-c479cc8",
+  "repo": "ajeetdsouza/zoxide",
+  "base": "9a6d2d4cecb9b31c989fc9db4f15b3f7be48333a",
+  "head": "c479cc829442f9487170c19ef8b8a73c9a781b0c"
+ }
+]

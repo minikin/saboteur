@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "&& remaining[submatch_end].start < end",
+   "replace": "&& remaining[submatch_end].start <= end",
+   "rationale": "A submatch starting exactly at the next line is wrongly assigned to the current message."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "if submatch_end > 0 && remaining[submatch_end - 1].end > end {",
+   "replace": "if submatch_end > 0 && remaining[submatch_end - 1].end >= end {",
+   "rationale": "A submatch ending exactly at a line boundary is treated as crossing it, merging or dropping lines."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "line_number = mat.line_number().map(|n| n + line_index as u64 + 1);",
+   "replace": "line_number = mat.line_number().map(|n| n + line_index as u64);",
+   "rationale": "Line numbers of later messages are off by one."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "absolute_offset: mat.absolute_byte_offset() + start as u64,\n                submatches: current,",
+   "replace": "absolute_offset: mat.absolute_byte_offset(),\n                submatches: current,",
+   "rationale": "Later messages lose the per-group offset and report the start of the whole match."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "SubMatches::Small(ref mut x) => x,",
+   "replace": "SubMatches::Small(ref mut _x) => &mut [],",
+   "rationale": "A single submatch is omitted from the mutable slice used to build match messages."
+  }
+ ]
+}

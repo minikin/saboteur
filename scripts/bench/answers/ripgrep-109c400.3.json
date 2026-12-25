@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "'[' if !in_range && self.peek() == Some(':') => {",
+   "replace": "'[' if self.peek() == Some(':') => {",
+   "rationale": "Drops the in_range guard, so '[:' after a '-' is parsed as a POSIX class instead of ending the range."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "                Some(':') if self.peek() == Some(']') => {\n                    self.bump(); // consume ']'\n",
+   "replace": "                Some(':') if self.peek() == Some(']') => {\n",
+   "rationale": "The closing ']' of the POSIX class is not consumed, so it terminates the outer bracket expression early."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "                    // Not a valid POSIX class, restore state\n                    self.chars = saved_chars;\n",
+   "replace": "                    // Not a valid POSIX class, restore state\n",
+   "rationale": "On an invalid class the consumed characters are not rewound and are lost from the class."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "Some(c) if c.is_ascii_lowercase() && name.len() < 8 => {",
+   "replace": "Some(c) if c.is_ascii_lowercase() && name.len() < 5 => {",
+   "rationale": "The name length limit is too small, so the six-letter class xdigit is rejected."
+  },
+  {
+   "file": "crates/globset/src/glob.rs",
+   "search": "\"space\" => &[('\\t', '\\r'), (' ', ' ')],",
+   "replace": "\"space\" => &[('\\t', '\\n'), (' ', ' ')],",
+   "rationale": "The space class loses vertical tab, form feed and carriage return."
+  }
+ ]
+}

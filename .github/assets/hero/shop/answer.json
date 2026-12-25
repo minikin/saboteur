@@ -1,0 +1,7 @@
+{"schema": 1, "generator": "claude-sonnet-5-6", "mutants": [
+{"file": "checkout.py", "search": "    if total < 5000:", "replace": "    if total <= 5000:", "rationale": "An order totalling exactly 5000 cents is wrongly charged shipping."},
+{"file": "checkout.py", "search": "    if total < 5000:", "replace": "    if subtotal(items) < 5000:", "rationale": "The free shipping threshold is checked against the price before the discount instead of after it."},
+{"file": "checkout.py", "search": "    if coupon == \"SAVE10\":", "replace": "    if coupon is not None:", "rationale": "Any coupon code, including an invalid one, grants the discount."},
+{"file": "checkout.py", "search": "        total -= total // 10", "replace": "        total -= (total + 9) // 10", "rationale": "The discount is rounded up instead of down, so totals not divisible by 10 lose an extra cent."},
+{"file": "checkout.py", "search": "        total += 490", "replace": "        total = 490", "rationale": "The shipping fee replaces the order total instead of being added to it."}
+]}

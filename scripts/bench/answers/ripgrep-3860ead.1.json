@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "                && remaining[submatch_end].start < end\n",
+   "replace": "                && remaining[submatch_end].start <= end\n",
+   "rationale": "A submatch starting exactly at the next line's first byte is wrongly grouped with the current line."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "            if submatch_end > 0 && remaining[submatch_end - 1].end > end {",
+   "replace": "            if submatch_end > 0 && remaining[submatch_end - 1].end >= end {",
+   "rationale": "A submatch ending exactly on a line boundary is treated as crossing it, merging lines or dropping the last message."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "                m.start -= start;\n                m.end -= start;\n",
+   "replace": "                m.start -= start;\n                m.end -= 0;\n",
+   "rationale": "Submatch end offsets are not rebased to the emitted line group."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "                absolute_offset: mat.absolute_byte_offset() + start as u64,\n                submatches: current,",
+   "replace": "                absolute_offset: mat.absolute_byte_offset(),\n                submatches: current,",
+   "rationale": "Every message after the first reports the offset of the whole match instead of its own lines."
+  },
+  {
+   "file": "crates/printer/src/json.rs",
+   "search": "            line_number = mat.line_number().map(|n| n + line_index as u64 + 1);",
+   "replace": "            line_number = mat.line_number().map(|n| n + line_index as u64);",
+   "rationale": "Line numbers of subsequent messages are off by one."
+  }
+ ]
+}

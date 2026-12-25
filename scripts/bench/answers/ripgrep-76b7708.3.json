@@ -1,0 +1,36 @@
+{
+ "schema": 1,
+ "generator": "claude-sonnet-5-6",
+ "mutants": [
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "self.commands.iter().any(|cmd| cmd.magic.is_some())",
+   "replace": "self.commands.iter().all(|cmd| cmd.magic.is_some())",
+   "rationale": "Magic sniffing is disabled whenever any rule lacks a magic number, as the default lzma and brotli rules do."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "let Some(magic) = decomp_cmd.magic else { continue };",
+   "replace": "let Some(magic) = decomp_cmd.magic else { break };",
+   "rationale": "The search stops at the first rule without a magic number, so later formats such as zstd and .Z are never detected."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "magic: None,",
+   "replace": "magic: Some(b\"\"),",
+   "rationale": "User-associated commands get an empty magic that matches every file header."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "self.matcher.command_by_magic(&header[..header_len])",
+   "replace": "self.matcher.command_by_magic(&header[..header_len.min(4)])",
+   "rationale": "Only four header bytes are compared, so the six-byte xz magic can never match."
+  },
+  {
+   "file": "crates/cli/src/decompress.rs",
+   "search": "let header = &self.header[self.header_pos..self.header_len];",
+   "replace": "let header = &self.header[..self.header_len];",
+   "rationale": "Reads with a buffer smaller than the header replay its beginning instead of continuing from the current position."
+  }
+ ]
+}
