@@ -1,8 +1,8 @@
 # saboteur
 
-Mutation testing for the lines you just changed, in any language, with bugs written by an LLM.
+Mutation testing for any language. An LLM plants small bugs in the code you just changed, and your tests must catch them.
 
-**Works with any language:** the LLM reads the code and writes the bugs, and one config file names your test commands. There are ready configs for [Python, TypeScript, Go and Rust](examples).
+**One config file sets it up:** it names your test commands and your LLM. There are ready configs for [Python, TypeScript, Go and Rust](examples).
 
 **Fast enough for every task, in half the time of cargo-mutants:** 13 minutes in place of 26 for ten changes in six public Rust projects, without the wait for the LLM. With a wait of 60 seconds for each change, it still takes 36% less time. [See every change](docs/comparison.md#time).
 
