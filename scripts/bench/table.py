@@ -59,12 +59,14 @@ def build(changes):
     measured = [(change, *measure(change)) for change in changes]
     total = [{key: sum(m[i][key] for m in measured) for key in measured[0][1]} for i in (1, 2)]
 
+    def link(change):
+        project, commit = change["name"].rsplit("-", 1)
+        return f"[{project} {commit}](https://github.com/{change['repo']}/commit/{change['head']})"
+
     def rows(keys):
         out = []
         for change, ours, theirs in measured:
-            project, commit = change["name"].rsplit("-", 1)
-            link = f"[{project} {commit}](https://github.com/{change['repo']}/commit/{change['head']})"
-            out.append([link, *cells(ours, theirs, keys)])
+            out.append([link(change), *cells(ours, theirs, keys)])
         return [*out, ["**All ten**", *(f"**{cell}**" for cell in cells(*total, keys))]]
 
     def saved(ours, theirs):
@@ -85,13 +87,15 @@ def build(changes):
          f"**{1 - repeats(ours) / repeats(theirs):.0%} fewer**"],
         ["Missing tests found", number(theirs["gaps"]), number(ours["gaps"]), f"{number(theirs['gaps'] - ours['gaps'])} fewer, the price of the speed"],
     ]
+    # The most time saved comes first.
+    by_time = sorted(measured, key=lambda m: m[1]["secs"] / m[2]["secs"])
     times = [
-        [row[0], *cells(t, o, ["secs"]), saved(o, t)] for row, (_, o, t) in zip(rows(["secs"]), measured)
+        [link(change), *cells(t, o, ["secs"]), saved(o, t)] for change, o, t in by_time
     ] + [["**All ten**", *(f"**{cell}**" for cell in (*cells(theirs, ours, ["secs"]), saved(ours, theirs)))]]
 
-    waits = [change["wait_60_secs"] for change in changes]
+    waits = [change["wait_60_secs"] for change, _, _ in by_time]
     waited = [
-        [*row, f"{wait:.0f} s", saved({"secs": wait}, t)] for row, wait, (_, _, t) in zip(times, waits, measured)
+        [*row, f"{wait:.0f} s", saved({"secs": wait}, t)] for row, wait, (_, _, t) in zip(times, waits, by_time)
     ] + [[*times[-1], f"**{sum(waits):.0f} s**", f"**{saved({'secs': sum(waits)}, theirs)}**"]]
 
     def header(*names):
