@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # Most tests wait for a child process, so more of them than cores can run at once. This is only for CI,
   # because nextest runs one per core, and that is already more on a computer with many cores.
@@ -71,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.89 --profile minimal
-      - run: cargo +1.89 check --locked
+      - run: cargo +1.89 check --locked --all-targets
 
   # Known security problems in the dependencies. A new advisory can fail this job without a change here.
   audit:

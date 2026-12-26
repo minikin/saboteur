@@ -1,8 +1,7 @@
 //! Calls to the external command that writes the mutants.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread::sleep;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::config::Generator;
@@ -19,28 +18,39 @@ const EARLY_CALLS: usize = 4;
 
 /// Opens when the clean code passes its tests, and holds the end of the time for the calls after that.
 #[derive(Default)]
-pub struct Gate(OnceLock<Instant>);
+pub struct Gate {
+    deadline: Mutex<Option<Instant>>,
+    opened: Condvar,
+}
 
 impl Gate {
     pub fn open(
         &self,
         deadline: Instant,
     ) {
-        let _ = self.0.set(deadline);
+        let mut slot = self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(deadline);
+            self.opened.notify_all();
+        }
     }
 
     fn wait(
         &self,
         interrupt: &Interrupt,
     ) -> Result<Instant> {
+        let mut slot = self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if interrupt.is_set() {
                 return Err(Failure::new(Stage::Interrupted, "stopped by a signal").into());
             }
-            if let Some(deadline) = self.0.get() {
-                return Ok(*deadline);
+            if let Some(deadline) = *slot {
+                return Ok(deadline);
             }
-            sleep(Duration::from_millis(50));
+            (slot, _) = self
+                .opened
+                .wait_timeout(slot, Duration::from_millis(50))
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
@@ -60,6 +70,18 @@ pub fn call_all(
     clean: &Gate,
     interrupt: &Interrupt,
 ) -> Answers {
+    call_all_with(generator, requests, deadline, clean, interrupt, |_, _| {})
+}
+
+/// Send all requests and pass each valid answer to `on_answer` as soon as it arrives.
+pub fn call_all_with(
+    generator: &Generator,
+    requests: &[Vec<u8>],
+    deadline: Instant,
+    clean: &Gate,
+    interrupt: &Interrupt,
+    on_answer: impl Fn(usize, &Response) + Sync,
+) -> Answers {
     let calls = AtomicUsize::new(0);
     let group = interrupt.group();
     let numbered: Vec<_> = requests.iter().enumerate().collect();
@@ -72,6 +94,7 @@ pub fn call_all(
         out_of_time(deadline)?;
         calls.fetch_add(1, Ordering::Relaxed);
         let answer = call(generator, request, left(deadline), &group)?;
+        on_answer(number, &answer);
         Ok((number, answer))
     });
     Answers {
@@ -113,6 +136,8 @@ fn call(
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use super::*;
 
     #[test]
@@ -131,5 +156,50 @@ mod tests {
         );
         assert_eq!(answers.calls, 0);
         assert!(answers.outcome.is_err());
+    }
+
+    #[test]
+    fn gate_wakes_waiters_on_open_and_stops_on_interrupt() {
+        let gate = Gate::default();
+        let interrupt = Interrupt::default();
+        let wanted = Instant::now() + Duration::from_secs(10);
+        thread::scope(|scope| {
+            let handle = scope.spawn(|| gate.wait(&interrupt));
+            gate.open(wanted);
+            gate.open(wanted + Duration::from_secs(5));
+            assert_eq!(handle.join().unwrap().unwrap(), wanted);
+        });
+
+        let stopped = Gate::default();
+        let cancelled = Interrupt::default();
+        cancelled.cancel();
+        assert!(stopped.wait(&cancelled).is_err());
+    }
+
+    #[test]
+    fn answers_stream_to_the_callback_as_they_arrive() {
+        let body = concat!(
+            r#"{"schema":1,"generator":"g","#,
+            r#""mutants":[{"file":"a","search":"x","replace":"y","rationale":"r"}]}"#,
+        );
+        let generator = Generator {
+            command: vec!["/bin/echo".to_owned(), body.to_owned()],
+            pass_env: Vec::new(),
+            timeout_secs: 5,
+        };
+        let seen = AtomicUsize::new(0);
+        let answers = call_all_with(
+            &generator,
+            &[Vec::new(), Vec::new()],
+            Instant::now() + Duration::from_secs(5),
+            &Gate::default(),
+            &Interrupt::default(),
+            |_, answer| {
+                assert_eq!(answer.mutants.len(), 1);
+                seen.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        assert!(answers.outcome.is_ok());
+        assert_eq!((answers.calls, seen.into_inner()), (2, 2));
     }
 }

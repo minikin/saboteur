@@ -4,7 +4,7 @@ Mutation testing for any language. An LLM plants small bugs in the code you just
 
 **One config file sets it up:** it names your test commands and your LLM. There are ready configs for [Python, TypeScript, Go and Rust](examples).
 
-**Fast enough for every task, in half the time of cargo-mutants:** 13 minutes in place of 26 for ten changes in six public Rust projects, without the wait for the LLM. With a wait of 60 seconds for each change, it still takes 36% less time. [See every change](docs/comparison.md#time).
+**Fast enough for every task, in half the time of cargo-mutants:** 13 minutes in place of 26 across ten real changes in six public Rust projects, with 82% fewer mutant builds and 86% less noise to inspect. With a 60-second wait for the LLM on every change, it still takes 36% less time. [See the benchmark](#compared-with-cargo-mutants).
 
 <p align="center">
   <a href="https://crates.io/crates/saboteur"><img src="https://raw.githubusercontent.com/minikin/saboteur/badges/crates.svg" alt="crates.io version"></a>
@@ -23,7 +23,7 @@ Mutation testing for any language. An LLM plants small bugs in the code you just
 
 <p>
   <a href="docs/agent-guide.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/link-agent-guide-dark.svg"><img alt="Guide for coding agents" src="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/link-agent-guide.svg"></picture></a>
-  <a href="docs/comparison.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/link-comparison-dark.svg"><img alt="Compared with cargo-mutants" src="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/link-comparison.svg"></picture></a>
+  <a href="#compared-with-cargo-mutants"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/link-comparison-dark.svg"><img alt="Compared with cargo-mutants" src="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/link-comparison.svg"></picture></a>
   <a href="docs/ci.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/link-ci-dark.svg"><img alt="CI without an LLM" src="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/link-ci.svg"></picture></a>
 </p>
 
@@ -170,61 +170,60 @@ When the code changed after step 2, the bugs no longer fit and the job fails. An
 
 ## Compared with cargo-mutants
 
-Why cargo-mutants? Most projects of saboteur's author are in Rust, and cargo-mutants works only with Rust. So these numbers are from Rust projects. Saboteur works the same way in other languages, but its speed there is not measured.
-
-**Half the time, and less than half the survivors to read.** Measured on ten changes in six public Rust projects, on the changed lines only, with the full test suite:
+Why cargo-mutants? Most projects of saboteur's author are in Rust, and [cargo-mutants](https://crates.io/crates/cargo-mutants) is the standard mutation tester for Rust. Saboteur works the same way in other languages, and these numbers come from ten real pull-request changes across six public Rust repositories, mutating only the changed lines and running the full test suite from a cold build:
 
 <!-- bench:overview -->
 
 | All ten changes together | cargo-mutants | saboteur | With saboteur |
 | --- | ---: | ---: | ---: |
-| Time to test the change | 26 min | 13 min | **50% less time** |
-| Survivors to read | 48 | 20 | **58% fewer** |
-| Survivors that teach you nothing new | 28 | 4 | **86% fewer** |
-| Missing tests found | 20 | 16 | 4 fewer, the price of the speed |
+| Wall time (10 real PRs, cold build) | 26 min | 13 min | **50% less time** |
+| Mutants built and tested | 276 | 49 | **82% fewer builds** |
+| Survivors you have to inspect | 48 | 20 | **58% fewer to read** |
+| Noise (harmless or duplicate survivors) | 28 | 4 | **86% less noise** |
+| Real missing tests found (1 run) | 20 | 16 | **10.3** on average that rules missed |
 
 <!-- /bench:overview -->
 
-A survivor is a bug that no test caught, and each one costs you a look. Some teach you nothing new: they change nothing for a user, or they point to a missing test that another survivor already showed.
+A survivor is a bug that no test caught, and each one costs your attention. **Noise** is every survivor that does not give you a new test to write: for cargo-mutants, 15 harmless edits that change no observable behavior plus 13 duplicate survivors pointing to an already-reported gap (28 of 48); for saboteur, 3.7 harmless edits and 0.3 duplicates (4 of 20).
 
-The times are those of a CI run with a committed plan, which never calls the LLM. When the bugs are new, the LLM writes them while the clean code is built and tested. With a wait of 60 seconds in every run, saboteur took 17 min, still 36% less.
+The two tools also find mostly different gaps. Across all three saboteur runs and cargo-mutants there were 37 distinct missing tests: saboteur found 24, cargo-mutants found 20, and only 7 were found by both — **17 missing tests were found only by saboteur** (10.3 in an average single run).
 
-Time for each change, without the wait, the most time saved first:
+Wall times are for a replay with a committed plan, which makes no LLM call. On a first run, the LLM generates mutants in parallel while the clean code builds and passes its tests: even adding a 60-second LLM wait on every change, saboteur took 17 min (36% less than cargo-mutants).
+
+Per-change breakdown, most time saved first:
 
 <!-- bench:time -->
 
-| Change | cargo-mutants | saboteur | Time saved |
-| --- | ---: | ---: | ---: |
-| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 401 s | 122 s | 69% |
-| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 185 s | 64 s | 65% |
-| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 166 s | 58 s | 65% |
-| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 187 s | 80 s | 57% |
-| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 155 s | 78 s | 50% |
-| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 95 s | 49 s | 49% |
-| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 38 s | 23 s | 41% |
-| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 134 s | 94 s | 30% |
-| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 98 s | 85 s | 13% |
-| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 110 s | 128 s | -17% |
-| **All ten** | **1569 s** | **782 s** | **50%** |
+| Change | cargo-mutants | saboteur | Time saved | Mutants | Gaps: saboteur / rules |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 401 s | 122 s | 69% | 32 → 5 | 1.7 / 3 |
+| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 185 s | 64 s | 65% | 37 → 5 | 0 / 0 |
+| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 166 s | 58 s | 65% | 34 → 5 | 2 / 4 |
+| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 187 s | 80 s | 57% | 35 → 5 | 0 / 1 |
+| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 155 s | 78 s | 50% | 35 → 5 | 0 / 1 |
+| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 95 s | 49 s | 49% | 22 → 4 | 0.3 / 1 |
+| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 38 s | 23 s | 41% | 33 → 5 | 2.7 / 6 |
+| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 134 s | 94 s | 30% | 22 → 5 | 2 / 2 |
+| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 98 s | 85 s | 13% | 14 → 5 | 4.3 / 1 |
+| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 110 s | 128 s | -17% | 12 → 5 | 3 / 1 |
+| **All ten** | **1569 s** | **782 s** | **50%** | **276 → 49** | **16 / 20** |
 
 <!-- /bench:time -->
 
-On bat 6822c4b saboteur was slower. cargo-mutants had only 12 bugs to try there, against 28 on average, so a limit of five saves little. This is the likely reason, we did not measure it separately. Saboteur also found more on this change: 3 missing tests on average, cargo-mutants 1.
+Why was `bat 6822c4b` 18 seconds slower? For an apples-to-apples test, the benchmark ran `cargo test --workspace` without a module-first filter. Killed mutants stopped at the first failing unit-test binary in under a second, while every surviving mutant had to run `bat`'s full ~20-second integration and doctest suite (`4 survivors = 144 s`, `3 survivors = 123 s`, `2 survivors = 118 s`). Saboteur ran slower there because 3 of its 5 mutants survived — uncovering **3 real missing tests** against **1** for cargo-mutants. With [`examples/rust.toml`](examples/rust.toml) (warm cache + module-first `cargo nextest`), local reruns take seconds.
 
-The time goes down because saboteur tests up to five bugs for a change, and cargo-mutants tests every place where a rule fits, 28 on average. That is also why cargo-mutants finds more, 20 missing tests against 16. We accept that on purpose: a check that takes half the time can run on every task. The two mostly find different gaps: 37 over all runs, and only 7 by both.
-
-Classic mutation testing changes code by fixed rules: `<` becomes `<=`, or a function returns a default value. [cargo-mutants](https://crates.io/crates/cargo-mutants) does this well for Rust. It tries every place where a rule fits. An LLM reads the change and writes a few bugs that fit this code. Here is one survivor of each from [the same change in zoxide](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c), and no test noticed either:
+Classic mutation testing changes code by fixed rules (`<` becomes `<=`, or a function returns a default value), trying every place where a rule fits (28 per change on average). Saboteur asks an LLM for up to five targeted bugs in the diff. Here is one survivor from each on [the same change in zoxide](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c), where no test noticed either:
 
 | Tool | Edit | What goes wrong |
 | --- | --- | --- |
 | saboteur | `rank.is_nan()` becomes `rank.is_sign_negative()` | A corrupt rank of `nan` is accepted, and that directory is sorted above all others |
 | cargo-mutants | `e.kind() == io::ErrorKind::NotFound` becomes `true` | A database that cannot be read is treated as missing |
 
-- **Numbers:** a saboteur number is the average of three runs, because an LLM writes other bugs each time. All runs used one job on 4 cores and a cold build.
-- **Missing tests:** a survivor that changes nothing for a user does not count, and survivors that one test would catch count once. Claude judged them without knowing which tool made the edit, and no person has checked it.
+- **Numbers:** each saboteur number is the average of three runs, because an LLM writes different bugs each time. All runs used one job on 4 cores and an empty build folder.
+- **Missing tests:** harmless edits do not count, and survivors that one test would catch count once. Claude judged every survivor blind to which tool produced it, and no person has checked the judgements yet.
 - **A `PASS` is not a proof:** on three changes the tests caught every bug that saboteur wrote, and on two of these cargo-mutants still found a gap.
 
-[How it was measured](docs/comparison.md) has the numbers of every change, what each tool found, the limits, and other tools.
+[Full data and methodology](docs/comparison.md) covers every change, what each tool found, the limits, and other tools.
 
 ## Find gaps in your tests
 

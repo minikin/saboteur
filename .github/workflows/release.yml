@@ -49,14 +49,24 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with: { merge-multiple: true }
       - name: All four archives must be here
         run: |
           set -- saboteur-*.tar.gz
           test $# -eq 4
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v heading="## [$version] - " '
+            index($0, heading) == 1 { found = 1; next }
+            found && (/^## \[/ || /^\[[^]]+\]: /) { exit }
+            found { print }
+          ' CHANGELOG.md > NOTES.md
+          grep -q '[^[:space:]]' NOTES.md
       - run: sha256sum saboteur-*.tar.gz > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" saboteur-*.tar.gz SHA256SUMS --verify-tag --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" saboteur-*.tar.gz SHA256SUMS --verify-tag --notes-file NOTES.md
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

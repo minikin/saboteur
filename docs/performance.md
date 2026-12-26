@@ -6,7 +6,7 @@ Most of a run is your own build and tests. In `check`, the command that catches 
 
 `test` is a list, and it stops at the first command that fails. Put a fast command for the changed module first and the full suite last, as in [`examples/rust.toml`](../examples/rust.toml). A fast command also makes the second run of each kill cheap.
 
-Two runs are skipped when they cannot change the result. Once a mutant has survived, one failure is enough for the others. And `check` leaves out the last run of the clean tests, because the run fails anyway. `advise` never repeats a kill, and it always does the last clean run.
+Two runs are skipped when they cannot change the result. Once a mutant has survived, one failure is enough for the others. And `check` leaves out the last run of the clean tests, because the run fails anyway. When that confirmation run happens, it re-runs only the test commands that caught a mutant, so kills from a fast module test never trigger the full suite at the end. `advise` never repeats a kill, and it always confirms the commands that caught a mutant.
 
 ## Build less in Rust
 
@@ -35,7 +35,7 @@ The private clone and its build stay in the cache folder, and only the first run
 **It can give a wrong result.** Tests that share a port, a database or a fixed folder can break each other, and the failure looks like a caught bug. Saboteur lowers the risk:
 
 - Each job has its own clone and its own `TMPDIR`, and with `language = "rust"` its own build folder.
-- The clean tests run in all clones at the same time before the first mutant, and again after the last caught one, unless `check` found a survivor. A failure is `BLOCKED`.
+- The clean tests run in all clones at the same time before the first mutant, and the commands that caught a mutant run again after the last kill, unless `check` found a survivor. A failure is `BLOCKED`.
 
 This finds most conflicts, but it cannot prove that there are none. Keep one job in the run that decides about a merge, unless you know that your tests can run side by side.
 
@@ -51,4 +51,4 @@ The very first run was no faster with two jobs in any of the three, because ever
 
 ## What needs no setting
 
-Calls to the LLM run up to four at a time when a change needs more than one. The clones for other jobs are built while the LLM writes.
+Calls to the LLM run up to four at a time when a change needs more than one. Mutants that are already in the plan file start testing while new LLM calls for other files are still in flight, and retries test open survivors from the previous run first so an uncovered bug fails fast. The clones for other jobs are built while the LLM writes.

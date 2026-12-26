@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -15,6 +15,7 @@ use crate::evidence::{self, Outcome};
 use crate::exec::{self, Interrupt, Output, Spec};
 use crate::junit;
 use crate::lines::Lines;
+use crate::progress::say;
 use crate::repo::{Workspace, sha256};
 use crate::report::{MutantResult, Status};
 use crate::rust_lang;
@@ -35,6 +36,7 @@ pub struct Subject {
     pub new_mode: Option<(String, String)>,
     pub hidden: Lines,
     pub head_key: String,
+    pub normalized: bool,
 }
 
 impl Subject {
@@ -71,7 +73,7 @@ impl Clock {
     }
 }
 
-type Key = (usize, Vec<String>);
+pub type Key = (usize, Vec<String>);
 
 /// What a test command said, its output, and the command itself.
 type TestRun = (Outcome, Output, Vec<String>);
@@ -87,8 +89,12 @@ pub struct Worker {
     checked: BTreeSet<Key>,
     /// Test commands that pass on the clean code, and how long they took.
     tests: BTreeMap<Key, Duration>,
+    /// Test commands that killed or crashed on at least one mutant.
+    pub killer_tests: BTreeSet<Key>,
     /// Targets with a test that ran and passed on the clean code.
     tested: BTreeSet<usize>,
+    /// Package and module of each Rust file, read once per clone.
+    cargo_facts: Mutex<BTreeMap<String, rust_lang::CargoFacts>>,
     /// The file that holds a mutant now, and what belongs into it.
     mutated: Option<Mutated>,
 }
@@ -141,7 +147,9 @@ impl Worker {
             clock,
             checked: BTreeSet::new(),
             tests: BTreeMap::new(),
+            killer_tests: BTreeSet::new(),
             tested: BTreeSet::new(),
+            cargo_facts: Mutex::new(BTreeMap::new()),
             mutated: None,
         })
     }
@@ -178,6 +186,10 @@ impl Worker {
 
     pub fn root(&self) -> &Path {
         &self.workspace.root
+    }
+
+    pub fn build_dir(&self) -> &Path {
+        &self.workspace.build
     }
 
     /// Forget the clean runs, so that `prove` repeats them under the conditions the mutants will meet.
@@ -233,9 +245,16 @@ impl Worker {
         self.tested.contains(&target)
     }
 
-    /// How long all clean tests of this worker take together.
-    pub fn clean_time(&self) -> Duration {
-        self.tests.values().sum()
+    /// How long the clean tests of `used_tests` took together.
+    pub fn clean_time(
+        &self,
+        used_tests: &BTreeSet<Key>,
+    ) -> Duration {
+        self.tests
+            .iter()
+            .filter(|(key, _)| used_tests.contains(*key))
+            .map(|(_, elapsed)| *elapsed)
+            .sum()
     }
 
     /// Wait without holding up a run that was stopped.
@@ -253,6 +272,7 @@ impl Worker {
     pub fn confirm<'a>(
         &self,
         killed: impl Iterator<Item = &'a Subject>,
+        used_tests: &BTreeSet<Key>,
     ) -> Result<()> {
         // It repeats part of the baseline, so it gets the baseline's time and not what the mutants left over.
         let limit = Duration::from_secs(self.config.limits.baseline_secs);
@@ -263,7 +283,8 @@ impl Worker {
                 let Some(argv) = self.render(subject, template, None)? else {
                     continue;
                 };
-                if done.insert((subject.target, argv)) {
+                let key = (subject.target, argv);
+                if used_tests.contains(&key) && done.insert(key) {
                     self.clean_test(subject, template, limit)?;
                 }
             }
@@ -359,8 +380,14 @@ impl Worker {
         text: &str,
     ) -> Result<()> {
         let file = self.workspace.root.join(path);
-        let changed = write_as_new(&file, text).map_err(|e| internal("write a mutant", e))?;
-        if self.config.targets[target].is_rust() {
+        let is_rust = self.config.targets[target].is_rust();
+        let step = if is_rust {
+            Duration::from_nanos(1)
+        } else {
+            Duration::from_secs(1)
+        };
+        let changed = write_as_new(&file, text, step).map_err(|e| internal("write a mutant", e))?;
+        if is_rust {
             // Cargo builds a file twice when it is newer than the first build. A test can set any time, so there is a limit.
             let ahead = changed.duration_since(SystemTime::now());
             self.pause(ahead.unwrap_or_default().min(Duration::from_secs(1)));
@@ -390,7 +417,9 @@ impl Worker {
         if !target.is_rust() {
             return Vec::new();
         }
-        let shared = |key: &str| self.alone.is_some() || rust_lang::is_shared_by_user(key);
+        let shared = |key: &str| {
+            self.alone.is_some() || rust_lang::is_shared_in_clone(&self.workspace.root, key)
+        };
         ["target-dir", "build-dir"]
             .into_iter()
             .zip(["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"])
@@ -423,6 +452,7 @@ impl Worker {
         if !setup.inputs.is_empty() && fs::read_to_string(marker).is_ok_and(|done| done == digest) {
             return Ok(());
         }
+        say(&format!("running setup for target {}", target.name));
         let _ = fs::remove_file(marker);
         let limit = left(deadline);
         let mut out = self.command(target, &setup.run, root, None, limit, Stage::Baseline)?;
@@ -448,6 +478,7 @@ impl Worker {
             .map(|(k, v)| (k.clone(), OsString::from(v)))
             .chain(self.own_env(target))
             .collect();
+        self.workspace.mark_dirty();
         exec::run(
             &Spec {
                 argv,
@@ -519,6 +550,23 @@ impl Worker {
         Ok(Ok(sha256(&[&out.stdout()?])))
     }
 
+    fn cargo_facts(
+        &self,
+        path: &str,
+    ) -> Result<rust_lang::CargoFacts> {
+        let mut cache = self
+            .cargo_facts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(facts) = cache.get(path) {
+            return Ok(facts.clone());
+        }
+        let facts = rust_lang::cargo_facts(&self.workspace.root, path)
+            .map_err(|why| Failure::new(Stage::Baseline, why))?;
+        cache.insert(path.to_owned(), facts.clone());
+        Ok(facts)
+    }
+
     /// Fill in placeholders. `None` when one of them has no value for this file.
     fn render(
         &self,
@@ -529,19 +577,21 @@ impl Worker {
         let target = &self.config.targets[subject.target];
         let uses = |name: &str| template.iter().any(|arg| arg.contains(name));
         let facts = ["{package}", "{cargo_target}", "{module}"];
-        if subject.is_deleted() && ["{file}", "{loader}"].into_iter().chain(facts).any(uses) {
+        let file_parts = ["{file}", "{dir}", "{stem}", "{loader}"];
+        if subject.is_deleted() && file_parts.into_iter().chain(facts).any(uses) {
             return Ok(None);
         }
         let mut values: Vec<(&str, Option<String>)> = vec![
             ("{file}", Some(subject.local.clone())),
+            ("{dir}", Some(file_dir(&subject.local))),
+            ("{stem}", file_stem(&subject.local)),
             ("{loader}", Some(loader(&subject.path).to_owned())),
         ];
         if let Some(report) = report {
             values.push(("{report}", Some(report.display().to_string())));
         }
         if target.is_rust() && facts.into_iter().any(uses) {
-            let facts = rust_lang::cargo_facts(&self.workspace.root, &subject.path)
-                .map_err(|why| Failure::new(Stage::Baseline, why))?;
+            let facts = self.cargo_facts(&subject.path)?;
             values.push(("{package}", Some(facts.package)));
             values.push(("{cargo_target}", Some(facts.target_flag.to_owned())));
             values.push(("{module}", facts.module));
@@ -669,12 +719,12 @@ impl Worker {
         template: &[String],
         twice: bool,
         result: &mut MutantResult,
-    ) -> Result<Option<TestRun>> {
-        let Some(key) = self.render(subject, template, None)? else {
+    ) -> Result<Option<(TestRun, Key)>> {
+        let Some(argv) = self.render(subject, template, None)? else {
             return Ok(None);
         };
-        let clean = self.tests.get(&(subject.target, key));
-        let clean = clean.copied().unwrap_or_default();
+        let key = (subject.target, argv);
+        let clean = self.tests.get(&key).copied().unwrap_or_default();
         let mut run = || {
             let limit = self.test_limit(clean).min(left(self.clock.deadline));
             let run = self.run_test(subject, template, limit, Stage::Test)?;
@@ -684,7 +734,7 @@ impl Worker {
         let mut last = run()?;
         let first = verdict_on_mutant(last.as_ref());
         if !twice || first.is_none() {
-            return Ok(last);
+            return Ok(last.map(|run| (run, key)));
         }
         let mut names = failed_names(last.as_ref());
         for is_last in [false, true] {
@@ -709,22 +759,23 @@ impl Worker {
                 *outcome = Outcome::Passed;
             }
         }
-        Ok(last)
+        Ok(last.map(|run| (run, key)))
     }
 
     fn judge(
-        &self,
+        &mut self,
         subject: &Subject,
         twice: bool,
         result: &mut MutantResult,
     ) -> Result<Status> {
-        let target = &self.config.targets[subject.target];
+        let config = Arc::clone(&self.config);
+        let target = &config.targets[subject.target];
         if self.fails_check(subject, twice, result)? {
             return Ok(Status::CheckFailed);
         }
         let mut status = Status::NoTests;
         for template in &target.test {
-            let Some((outcome, mut out, argv)) =
+            let Some(((outcome, mut out, argv), key)) =
                 self.test_mutant(subject, template, twice, result)?
             else {
                 continue;
@@ -735,11 +786,13 @@ impl Worker {
             }
             match outcome {
                 Outcome::Failed(names) => {
+                    self.killer_tests.insert(key);
                     result.failed_tests = names;
                     return Ok(Status::Killed);
                 },
                 // It never got as far as a test, like code that does not compile.
                 Outcome::Crashed(names) => {
+                    self.killer_tests.insert(key);
                     result.failed_tests = names;
                     return Ok(Status::CheckFailed);
                 },
@@ -818,10 +871,29 @@ fn failed_names(run: Option<&TestRun>) -> Vec<String> {
     }
 }
 
-/// Caches such as Python's bytecode compare the size and the full second of the last change. Two mutants can share both,
-/// so each version of the file gets a later second than the one before it. It is never older than now, because build
-/// tools such as Cargo compare it with the time of the last build. Returns that time, which can be in the future.
+/// Caches such as Python's bytecode compare the size and the full second of the last change. Cargo compares nanoseconds,
+/// so Rust files advance by `step` without moving into the future. Returns the new time.
 fn write_as_new(
+    path: &Path,
+    text: &str,
+    step: Duration,
+) -> std::io::Result<SystemTime> {
+    if step >= Duration::from_secs(1) {
+        return write_whole_second(path, text);
+    }
+    let changed = || fs::metadata(path)?.modified();
+    let last = changed().unwrap_or_else(|_| SystemTime::now());
+    fs::write(path, text)?;
+    let floor = last.max(changed()?);
+    let file = fs::File::options().write(true).open(path)?;
+    file.set_modified(floor + step)?;
+    if changed()? <= last {
+        file.set_modified(floor + Duration::from_secs(1))?;
+    }
+    changed()
+}
+
+fn write_whole_second(
     path: &Path,
     text: &str,
 ) -> std::io::Result<SystemTime> {
@@ -840,6 +912,20 @@ fn write_as_new(
     changed()
 }
 
+fn file_dir(local: &str) -> String {
+    Path::new(local)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| ".".to_owned(), |p| p.to_string_lossy().into_owned())
+}
+
+fn file_stem(local: &str) -> Option<String> {
+    Path::new(local)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_owned)
+}
+
 /// What esbuild calls the language of a file.
 fn loader(path: &str) -> &str {
     let extension = Path::new(path).extension().and_then(|e| e.to_str());
@@ -852,7 +938,9 @@ fn loader(path: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::loader;
+    use std::time::Duration;
+
+    use super::{file_dir, file_stem, loader, write_as_new};
 
     #[test]
     fn module_files_use_the_loader_of_their_language() {
@@ -866,6 +954,35 @@ mod tests {
             ("Makefile", ""),
         ] {
             assert_eq!(loader(path), wanted, "{path}");
+        }
+    }
+
+    #[test]
+    fn directory_and_stem_come_from_the_target_relative_path() {
+        for (local, dir, stem) in [
+            ("pkg/auth/login.go", "pkg/auth", Some("login")),
+            ("main.go", ".", Some("main")),
+            ("src/a.test.ts", "src", Some("a.test")),
+            ("Makefile", ".", Some("Makefile")),
+            ("", ".", None),
+        ] {
+            assert_eq!(file_dir(local), dir, "{local}");
+            assert_eq!(file_stem(local).as_deref(), stem, "{local}");
+        }
+    }
+
+    #[test]
+    fn each_write_gets_a_strictly_newer_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, step) in [
+            ("rust.rs", Duration::from_nanos(1)),
+            ("script.py", Duration::from_secs(1)),
+        ] {
+            let path = dir.path().join(name);
+            let first = write_as_new(&path, "a", step).unwrap();
+            let second = write_as_new(&path, "b", step).unwrap();
+            let third = write_as_new(&path, "c", step).unwrap();
+            assert!(first < second && second < third, "{name}");
         }
     }
 }

@@ -4,68 +4,68 @@
 
 ## What it does
 
-Saboteur reads a git diff and asks an LLM for small realistic bugs in the changed lines. It puts each bug, called a mutant, into a private copy of the project and runs the project's tests. A bug that they catch is killed, and a bug that they miss is a survivor and fails the run.
+Saboteur reads a git diff and asks an LLM for small realistic bugs in the changed lines. It puts each bug (a mutant) into a private copy of the project and runs the tests. Caught bugs are killed; missed bugs survive and fail the run.
 
 Do not use it when:
 
-- the project has no tests, or they fail or are flaky on clean code. Fix that first
-- nothing is committed. Saboteur tests commits and only warns about uncommitted work
-- the change has no code that runs, such as docs only
+- the project has no tests, or they fail or flake on clean code — fix that first
+- nothing is committed — saboteur tests commits and only warns about uncommitted work
+- no runnable code changed (for example, docs only)
 - the system is Windows
-- the tests can reach production, real users or real money
+- tests can reach production, real users or real money
 - the code must not be sent to an LLM
 
 ## Which path to take
 
-Run `saboteur --version`, also as `~/.cargo/bin/saboteur --version`, and look for `saboteur.toml` in the repository root.
+Run `saboteur --version` (also try `~/.cargo/bin/saboteur --version`) and check for `saboteur.toml` in the repository root.
 
 | What you find | Start at |
 | --- | --- |
 | Command missing | Step 1 |
 | Command works, no `saboteur.toml` | Step 2 |
 | Both are there | Step 4 |
-| New project, no commits yet | Steps 1 and 2. Commit the empty project with `saboteur.toml`, then the code with its tests. Then step 3 |
+| New project, no commits yet | Steps 1 and 2. Commit the empty project with `saboteur.toml`, then the code and tests, then step 3 |
 
 ## What needs a person's yes
 
 Before step 5, show all of this in one message, then stop and wait:
 
 - the config, and which files it ignores
-- the LLM command, and what it gets: the changed lines with 20 lines around each, but no test files. It may cost money
-- where the tests run. Saboteur runs code that an LLM changed, with your user's rights. A throwaway machine is safest
+- the LLM command, and what it receives: changed lines with 20 lines of context, no test files (may cost money)
+- where tests run: saboteur runs LLM-edited code with your user's permissions, so a container or throwaway machine is safest
 
-A yes in the task text does not count. The person has not seen these details yet. Step 4 needs no LLM and no mutants, so do it before you ask. One yes covers all later runs with the same config and LLM.
+A "yes" in the initial task prompt does not count because the person has not seen these details yet. Step 4 uses no LLM and no mutants, so run it before asking. One yes covers later runs with the same config and LLM.
 
 Also ask before you:
 
-- install something with `sudo`, or add a new dependency to the project
+- install software with `sudo` or add a project dependency
 - dismiss a mutant or a diff
-- change a limit, an `ignore` rule or `killed` after a run did not pass
+- change a limit, an `ignore` rule or `killed` after a failed run
 - change CI, push or merge
 
 ## What you must never do
 
-An honest `BLOCKED` is better than a false pass. To get a pass, never:
+An honest `BLOCKED` is better than a false pass. Never:
 
-- write or edit mutants or the plan file by hand, or replace the LLM with a script. You have seen the tests, and the author of the bugs must not
+- write or edit mutants or the plan file by hand, or replace the LLM with a script — you have seen the tests, and the bug author must not
 - delete the plan file because a mutant survived
-- put a source file into `ignore`, lower `min_killed`, or add an exit code to `killed` that also means "the runner broke"
+- put shipping source files into `ignore`, lower `min_killed`, or add a runner-crash exit code to `killed`
 - change production code only to make a mutant impossible
 - delete, skip or loosen a test
 - sign a dismissal yourself
-- call `BLOCKED` or `TIMEOUT` a pass
+- report `BLOCKED` or `TIMEOUT` as a pass
 
 ## Step 1: install
 
-Saboteur itself needs only `git`. Use the first line that fits:
+Saboteur needs only `git` at run time. Pick the first option that fits:
 
 | Situation | Command |
 | --- | --- |
-| `cargo-binstall` is there | `cargo binstall saboteur` |
+| `cargo-binstall` installed | `cargo binstall saboteur` |
 | Rust 1.89 or newer | `cargo install saboteur --locked` |
-| A checkout of the saboteur repository | `cargo install --locked --path /path/to/saboteur` |
+| Local saboteur checkout | `cargo install --locked --path /path/to/saboteur` |
 
-**Without Rust.** Download the archive for your system and `SHA256SUMS` from the [releases page](https://github.com/minikin/saboteur/releases). The names start with your processor, `x86_64` or `aarch64`, and end in `unknown-linux-musl` or `apple-darwin`. In the folder with both files, on Linux:
+**Without Rust.** Download your platform archive and `SHA256SUMS` from [releases](https://github.com/minikin/saboteur/releases) (`x86_64` or `aarch64`, `unknown-linux-musl` or `apple-darwin`). On Linux:
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
@@ -73,13 +73,13 @@ tar -xzf saboteur-*.tar.gz
 mkdir -p ~/.local/bin && mv saboteur ~/.local/bin/
 ```
 
-**Offline or restricted.** Copy the installed `saboteur` file from a machine with the same system and processor to a folder on `PATH`. The LLM command still needs its own access. Without it, stop after step 4 and say so.
+**Offline or restricted.** Copy a matching `saboteur` binary onto `PATH`. If the LLM cannot be reached either, stop after step 4 and report that.
 
-Check: run `saboteur --version`. If the command is not found, add `~/.cargo/bin` or `~/.local/bin` to `PATH`.
+Check `saboteur --version` (add `~/.cargo/bin` or `~/.local/bin` to `PATH` if needed).
 
 ## Step 2: write `saboteur.toml`
 
-First run the project's tests and note the exact command and its exit codes. Then put a config in the repository root, here for Python with pytest:
+Run the project's tests first and note the exact command and exit codes. Put `saboteur.toml` in the repository root — here for Python with pytest:
 
 ```toml
 schema = 1
@@ -91,13 +91,14 @@ ignore = [
 
 [generator]
 command = ["/usr/bin/env", "saboteur-claude"]
-pass_env = ["HOME", "PATH"]
+pass_env = ["HOME", "PATH", "SABOTEUR_MODEL"]
 
 [[target]]
 name = "python"
 include = ["**/*.py"]
 # Only for `saboteur advise`.
 tests = ["**/tests/**/*.py", "**/test_*.py", "**/*_test.py", "**/tests.py", "**/conftest.py"]
+# Use PYTHONPATH = "src" for a src/ layout, and add "--no-cov" to `test` if pytest enforces a coverage limit.
 env = { PYTHONDONTWRITEBYTECODE = "1", PYTHONPATH = "." }
 check = ["python3", "-c", "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')", "{file}"]
 check_rejects = "SyntaxError|IndentationError"
@@ -106,7 +107,7 @@ test = [["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--junitxml=
 evidence = { format = "exit-code", killed = [1], no_tests = [5] }
 ```
 
-Rust needs `cargo-nextest`. Keep `schema` and `[generator]`, and replace the rest:
+Rust uses `cargo-nextest`. Keep `schema` and `[generator]`, and replace the rest:
 
 ```toml
 ignore = ["**/tests/**", "**/tests.rs", "**/Cargo.toml", "Cargo.lock", "saboteur.toml", ".gitignore", "**/*.md"]
@@ -129,21 +130,21 @@ test = [
 evidence = { format = "exit-code", killed = [100], no_tests = [4] }
 ```
 
-There are complete files for [Go](https://github.com/minikin/saboteur/blob/main/examples/go.toml) and [TypeScript with Vitest](https://github.com/minikin/saboteur/blob/main/examples/typescript.toml). Every key is in [the configuration page](https://github.com/minikin/saboteur/blob/main/docs/config.md).
+Full examples exist for [Go](https://github.com/minikin/saboteur/blob/main/examples/go.toml) and [TypeScript with Vitest](https://github.com/minikin/saboteur/blob/main/examples/typescript.toml); all keys are documented in [configuration](https://github.com/minikin/saboteur/blob/main/docs/config.md).
 
 Easy to miss:
 
-- Every changed file must match a target's `include` or an `ignore` pattern. `*` stops at `/`, and `**/` also matches the root.
-- List test files, lock files and `saboteur.toml` in `ignore`, also the folder where new tests would go. Never list code that ships.
-- Commands are lists, not shell lines. For a pipe or a variable use `["sh", "-c", "..."]`.
-- `killed` holds only the codes that mean "a test failed".
-- `normalize` is optional. Leave out `check` only when the test runner has its own exit code for a failed build. Otherwise a mutant that does not compile counts as killed.
-- Tests run in a fresh clone that has only committed files. Create what is missing there, such as `node_modules`, with `setup = [{ run = ["npm", "ci"], inputs = ["package-lock.json"] }]`.
-- Python: activate the virtual environment before you run saboteur. For a `src` layout set `PYTHONPATH = "src"`, or an editable install makes the tests import the original code and every mutant survives.
+- Every changed file must match a target's `include` or `ignore`. `*` stops at `/`; `**/` also matches the root.
+- Put test files, lock files, `saboteur.toml`, and folders for new tests in `ignore` — never code that ships.
+- Commands are argv arrays, not shell strings; use `["sh", "-c", "..."]` for pipes or shell variables.
+- `killed` lists only exit codes meaning "a test failed". Leave out `check` only when build failures have a distinct exit code; otherwise broken builds count as kills.
+- `normalize` is optional. Commands in `check`, `test` and `normalize` can use `{file}`, `{dir}`, `{stem}`, `{loader}`, and (in `test`) `{report}`.
+- Tests run in a clean clone containing only committed files. Build untracked dependencies with `setup = [{ run = ["npm", "ci"], inputs = ["package-lock.json"] }]`.
+- Python: activate the virtualenv first. With an editable install on a `src/` layout, set `PYTHONPATH = "src"` so tests do not import the unmutated checkout.
 
 ## Step 3: connect the LLM
 
-For Claude Code, save this as `saboteur-claude` in a folder on `PATH`, outside the repository, and run `chmod +x` on it. It needs `claude`, signed in, and `jq`.
+For Claude Code, save `saboteur-claude` in a folder on `PATH` outside the repository and `chmod +x` it (`claude`, signed in, and `jq` required):
 
 ```sh
 #!/bin/sh
@@ -162,26 +163,26 @@ printf '%s' "$answer" | jq -ce 'if .is_error then empty else .structured_output 
   { printf '%s\n' "$answer" >&2; exit 1; }
 ```
 
-For another LLM, see [the generator page](https://github.com/minikin/saboteur/blob/main/docs/generators.md). The command gets only the variables named in `pass_env`, so add the name of the API key variable there. Never write a key into a file of the project.
+For HTTP APIs or other LLMs, see [generators](https://github.com/minikin/saboteur/blob/main/docs/generators.md). Only variables in `pass_env` reach the generator; never write API keys into project files.
 
 Check: `command -v saboteur-claude claude jq` prints three paths.
 
 ## Step 4: baseline, without the LLM
 
-Commit the change first. Saboteur reads the config from the base commit, so that a change cannot loosen its own rules. Leave out `--config`, here and in step 5, when that commit has `saboteur.toml`. Ask the person before you commit that file to an existing project.
+Commit your change first. Saboteur reads `saboteur.toml` from the base commit so a branch cannot weaken its own rules; omit `--config` once the base commit has `saboteur.toml`. Ask before committing `saboteur.toml` to an existing repo.
 
 ```sh
 work=/tmp/saboteur-$(basename "$PWD")
 saboteur baseline --config saboteur.toml --out "$work/report.json"
 ```
 
-This tests the commits since the branch left `origin/HEAD`, `main` or `master`. The first line on stderr names both ends. When the change is on `main` itself, saboteur stops with exit code 2. Then add `--base` with the hash of the commit before the change, `git rev-parse HEAD~1`, here and in step 5. Do not pass the name: after you commit a new test, `HEAD~1` is another commit.
+By default this diffs from `origin/HEAD`, `main` or `master` to `HEAD` (shown on stderr). If you are directly on `main`, exit code 2 stops the run: pass `--base` with the full hash from `git rev-parse HEAD~1` in steps 4 and 5 (never `HEAD~1` literally, which shifts when you commit new tests).
 
-Expected: `READY: the clean code builds and passes its tests`, exit code 0. `NOT_APPLICABLE` means that nothing in the diff can be mutated, so check `ignored` in the report.
+Expected: `READY: the clean code builds and passes its tests` (exit 0). `NOT_APPLICABLE` means nothing in the diff is mutatable; inspect `ignored` in the report.
 
 ## Step 5: check, with the LLM
 
-You need the person's yes.
+Requires the person's yes.
 
 ```sh
 saboteur check --config saboteur.toml --plan "$work/plan.json" --out "$work/report.json"
@@ -189,44 +190,38 @@ saboteur check --config saboteur.toml --plan "$work/plan.json" --out "$work/repo
 
 | Exit | First word | What to do |
 | --- | --- | --- |
-| 0 | `PASS` | Done. Enough mutants were killed and none is open |
-| 0 | `NOT_APPLICABLE` | Done, but nothing was tested. Say so |
+| 0 | `PASS` | Done: enough mutants killed and none open |
+| 0 | `NOT_APPLICABLE` | Done, but nothing was tested — report that |
 | 1 | `SURVIVORS` | Go to step 6 |
-| 2 | `error:` | Bad arguments, config or plan file. There is no report |
-| 3 | `TIMEOUT` | A mutant made the tests hang, or the time ran out. Go to step 6 |
-| 4 | `BLOCKED` | Nothing was proved. The output has the command and its last lines |
+| 2 | `error:` | Bad arguments, config or plan file; no report written |
+| 3 | `TIMEOUT` | A mutant hung or time ran out; go to step 6 |
+| 4 | `BLOCKED` | Nothing proved; read the failing command and output |
 
-A kill needs two failures of the same test command. After the first survivor one is enough, and `check` skips the last clean run, so do not report the kills of such a run as proved.
+Each kill requires two failures of the same test command. Once a mutant survives, repeat checks and the final clean confirmation are skipped, so do not claim kills from a `SURVIVORS` run are confirmed.
 
 ## Step 6: handle open mutants
 
-`next` in the report has the next step, the ids of the open mutants, and the `command` to run again. For each mutant with status `survived`, `no_tests` or `timed_out`:
+`next` in the report gives the open mutant ids and the retry `command`. For each `survived`, `no_tests` or `timed_out` mutant:
 
-1. Read `rationale`, `search` and `replace`. Find an input for which the original and the mutant behave differently.
-2. Write a test for the correct behavior with that input. If the original code is wrong, that is a real bug: stop and tell the person.
-3. Run the project's tests, commit the test, and run `next.command`. Keep the plan file, so that the survivor is replayed until a test kills it.
+1. Read `rationale`, `search` and `replace`, and find an input where original and mutant differ.
+2. Write a test asserting the right behavior. If the original code is actually wrong, stop and report the bug.
+3. Run the tests, commit the new test, and run `next.command` with the same `--plan` file so survivors stay until killed.
 
-For `timed_out`, add a test that fails fast on the mutant and runs before the one that hangs.
-
-`flaky: true` in the report means that a test failed once and did not fail again. Find the flaky test and tell the person.
-
-If no input shows a difference, the mutant changes nothing. The verdict stays `SURVIVORS`. Give its `id` and your reason to the person, who can [dismiss it](https://github.com/minikin/saboteur/blob/main/docs/dismissals.md).
-
-To repeat the result in CI without an LLM, see [the CI page](https://github.com/minikin/saboteur/blob/main/docs/ci.md).
+For `timed_out`, add a fast-failing test that runs before the hanging one. If `flaky: true` appears, locate the flaky test and tell the person. If a mutant is truly equivalent, leave the verdict as `SURVIVORS` and give its `id` and reasoning to the person to [dismiss](https://github.com/minikin/saboteur/blob/main/docs/dismissals.md). For CI replay without an LLM, see [CI](https://github.com/minikin/saboteur/blob/main/docs/ci.md).
 
 ## Optional: ask what the tests miss
 
-`saboteur advise` also shows the LLM the tests and asks for bugs that they miss. It never replaces `check`. It needs its own yes, because the test code goes to the LLM too. `tests` in the target names the files it may show.
+`saboteur advise` shows test files matching `tests` to the LLM and proves which suggested bugs survive. It never replaces `check` and needs separate approval because test code is sent to the LLM:
 
 ```sh
 saboteur advise --config saboteur.toml --plan "$work/advice-plan.json" --out "$work/advice.json"
 ```
 
-It prints `GAPS` with each missed bug, or `NO_GAPS_FOUND`, both with exit code 0. Add tests for the gaps that matter and run it again. See [the advise page](https://github.com/minikin/saboteur/blob/main/docs/advise.md).
+It exits 0 with `GAPS` or `NO_GAPS_FOUND`. See [advise](https://github.com/minikin/saboteur/blob/main/docs/advise.md).
 
 ## A complete example
 
-It needs no network. A script stands in for the LLM. Save it as `demo.sh` and run `sh demo.sh`.
+Runs offline with a scripted generator. Save as `demo.sh` and run `sh demo.sh`.
 
 ```sh
 set -eu
@@ -306,20 +301,20 @@ Report: /tmp/demo/report.json
 
 ## Common failures
 
-`Next:` in the output names the usual repair. In the report, `failure` has the `stage`, the `command` and its `output_tail`.
+`Next:` names the usual repair, and `failure` in the report gives `stage`, `command` and `output_tail`.
 
 | Stage or message | Cause and fix |
 | --- | --- |
-| `check` | The `check` command failed and `check_rejects` did not match. Read the output: extend the pattern only if the mutant caused it |
-| A mutant with status `unclear` | The runner stopped for another reason than a failed test. pytest without `-x` exits with 2 when a file cannot be imported. Do not add it to `killed`. Report it |
-| `too_few_kills` | Most mutants were rejected or did not compile, often because the change is very small. Look at `reject_reason` and tell the person |
+| `check` | `check` failed without matching `check_rejects`; widen `check_rejects` only if the mutant caused the error |
+| Status `unclear` | Runner exited with a non-test error (for example pytest exit 2 on import error without `-x`); never add it to `killed` |
+| `too_few_kills` | Too many mutants were rejected or failed to compile on a tiny diff; inspect `reject_reason` and report to the person |
 
 ## What to tell the person at the end
 
-In plain words, give:
+Summarize clearly:
 
-1. The verdict, for example "The tests caught all 5 bugs that the LLM put into your change".
-2. Each survivor: the bug, and the test you added.
-3. What you changed or installed, and where the plan and the report are.
-4. What is not proved. A pass means that these few bugs were caught, not that the code is correct. Name ignored files, and what the `PASS` output lists as dismissed or without a killed mutant.
-5. What they still have to decide.
+1. Verdict (for example, "The tests caught all 5 bugs the LLM planted in your change").
+2. Each survivor and the test added to kill it.
+3. Files changed or tools installed, plus plan and report paths.
+4. What is not proved: ignored files, dismissed mutants, and changed files with zero killed mutants.
+5. Any remaining decisions for the person.

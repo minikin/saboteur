@@ -10,10 +10,12 @@ use crate::exec::Interrupt;
 use crate::progress::say;
 use crate::report::MutantResult;
 use crate::stop::{Failure, Result, Stage, Stop};
-use crate::worker::{Subject, Worker};
+use crate::worker::{Key, Subject, Worker};
 
 /// A mutant that is worth a test run.
 pub struct Task {
+    /// It survived an earlier run, so testing it first stops a failing run early.
+    pub open: bool,
     /// A reviewer accepted it, so it does not stop the run from passing.
     pub dismissed: bool,
     pub subject: usize,
@@ -28,6 +30,72 @@ pub struct Crew {
     proved_together: bool,
     /// One failed test run is enough for a kill, because the run cannot pass any more.
     one_failure_is_enough: AtomicBool,
+}
+
+struct Schedule {
+    tiers: [Vec<usize>; 2],
+    claimed: [Vec<AtomicBool>; 2],
+    workers: usize,
+}
+
+impl Schedule {
+    fn new(
+        tasks: &[Task],
+        workers: usize,
+    ) -> Self {
+        let tiers = task_tiers(tasks);
+        let flags = |len: usize| (0..len).map(|_| AtomicBool::new(false)).collect();
+        let claimed = [flags(tiers[0].len()), flags(tiers[1].len())];
+        Self {
+            tiers,
+            claimed,
+            workers: workers.max(1),
+        }
+    }
+
+    fn next(
+        &self,
+        worker: usize,
+    ) -> Option<usize> {
+        self.tiers
+            .iter()
+            .zip(&self.claimed)
+            .find_map(|(tier, claimed)| claim_in_tier(tier, claimed, worker, self.workers))
+    }
+}
+
+fn task_tiers(tasks: &[Task]) -> [Vec<usize>; 2] {
+    let (mut open, mut rest) = (Vec::new(), Vec::new());
+    for (index, task) in tasks.iter().enumerate() {
+        if task.open {
+            open.push(index);
+        } else {
+            rest.push(index);
+        }
+    }
+    open.sort_by_key(|&index| tasks[index].subject);
+    rest.sort_by_key(|&index| tasks[index].subject);
+    [open, rest]
+}
+
+fn claim_in_tier(
+    tier: &[usize],
+    claimed: &[AtomicBool],
+    worker: usize,
+    workers: usize,
+) -> Option<usize> {
+    let len = tier.len();
+    if len == 0 {
+        return None;
+    }
+    let start = worker * len / workers;
+    for step in 0..len {
+        let slot = (start + step) % len;
+        if !claimed[slot].swap(true, Ordering::Relaxed) {
+            return Some(tier[slot]);
+        }
+    }
+    None
 }
 
 /// Keeps the first error. Later ones are only echoes of the cancellation.
@@ -193,26 +261,7 @@ impl Crew {
         if let Err(stop) = self.prove_together(subjects, &files) {
             return (Vec::new(), Err(stop));
         }
-        let order: Vec<usize> = (0..tasks.len()).collect();
-        let once = &self.one_failure_is_enough;
-        let done = AtomicUsize::new(0);
-        let (finished, outcome) =
-            hand_out(&mut self.workers, &order, &self.interrupt, |worker, &at| {
-                let task = &tasks[at];
-                let mut result = task.result.clone();
-                let twice = !once.load(Ordering::Relaxed);
-                worker.test(&subjects[task.subject], &task.text, twice, &mut result)?;
-                if result.status.is_gap() && !task.dismissed {
-                    once.store(true, Ordering::Relaxed);
-                }
-                let number = done.fetch_add(1, Ordering::Relaxed) + 1;
-                say(&format!(
-                    "mutant {number} of {}: {}",
-                    tasks.len(),
-                    result.in_short()
-                ));
-                Ok((at, result))
-            });
+        let (finished, outcome) = self.run_tasks(subjects, tasks);
         let mut results = vec![None; tasks.len()];
         for (at, result) in finished {
             results[at] = Some(result);
@@ -220,6 +269,43 @@ impl Crew {
         // What follows, such as the last clean run, needs clean files. After an error nothing follows.
         let outcome = outcome.and_then(|()| self.workers.iter_mut().try_for_each(Worker::clean));
         (results, outcome)
+    }
+
+    fn run_tasks(
+        &mut self,
+        subjects: &[Subject],
+        tasks: &[Task],
+    ) -> (Vec<(usize, MutantResult)>, Result<()>) {
+        let schedule = Schedule::new(tasks, self.workers.len());
+        let once = &self.one_failure_is_enough;
+        let interrupt = &self.interrupt;
+        let done = AtomicUsize::new(0);
+        let finished = Mutex::new(Vec::new());
+        let error = FirstError::default();
+        thread::scope(|scope| {
+            for (slot, worker) in self.workers.iter_mut().enumerate() {
+                let (schedule, done, finished, error) = (&schedule, &done, &finished, &error);
+                scope.spawn(move || {
+                    while !interrupt.is_set()
+                        && let Some(at) = schedule.next(slot)
+                    {
+                        match run_one_task(worker, subjects, &tasks[at], tasks.len(), once, done) {
+                            Ok(result) => finished
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push((at, result)),
+                            Err(stop) => error.note(stop, interrupt),
+                        }
+                    }
+                });
+            }
+        });
+        (
+            finished
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner),
+            error.into_result().and_then(|()| not_stopped(interrupt)),
+        )
     }
 
     /// Clean tests that pass alone can still fail side by side, and every such failure would look like a kill.
@@ -260,17 +346,93 @@ impl Crew {
         if !killed.is_empty() {
             say("testing the clean code again");
         }
+        let used_tests: BTreeSet<Key> = self
+            .workers
+            .iter()
+            .flat_map(|worker| worker.killer_tests.iter().cloned())
+            .collect();
         let jobs = u32::try_from(self.workers.len()).unwrap_or(u32::MAX);
         self.all(|number, worker| {
-            worker.pause(worker.clean_time() * number / jobs);
-            worker.confirm(killed.iter().copied())
+            worker.pause(worker.clean_time(&used_tests) * number / jobs);
+            worker.confirm(killed.iter().copied(), &used_tests)
         })
     }
 }
 
+fn run_one_task(
+    worker: &mut Worker,
+    subjects: &[Subject],
+    task: &Task,
+    total: usize,
+    once: &AtomicBool,
+    done: &AtomicUsize,
+) -> Result<MutantResult> {
+    let mut result = task.result.clone();
+    let twice = !once.load(Ordering::Relaxed);
+    worker.test(&subjects[task.subject], &task.text, twice, &mut result)?;
+    if result.status.is_gap() && !task.dismissed {
+        once.store(true, Ordering::Relaxed);
+    }
+    let number = done.fetch_add(1, Ordering::Relaxed) + 1;
+    let short = result.in_short();
+    say(&format!("mutant {number} of {total}: {short}"));
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::plan::Mutant;
+
     use super::*;
+
+    fn stub_task(
+        subject: usize,
+        open: bool,
+        dismissed: bool,
+    ) -> Task {
+        let mutant = Mutant {
+            file: String::new(),
+            search: String::new(),
+            replace: String::new(),
+            rationale: String::new(),
+        };
+        Task {
+            open,
+            dismissed,
+            subject,
+            text: String::new(),
+            result: MutantResult::new(&mutant),
+        }
+    }
+
+    #[test]
+    fn open_survivors_run_first_and_workers_start_on_different_files() {
+        let tasks = [
+            stub_task(1, false, false),
+            stub_task(0, false, false),
+            stub_task(0, true, true),
+            stub_task(1, false, false),
+            stub_task(0, true, false),
+            stub_task(0, false, false),
+        ];
+        let single = Schedule::new(&tasks, 1);
+        let order: Vec<_> = std::iter::from_fn(|| single.next(0)).collect();
+        assert_eq!(order, [2, 4, 1, 5, 0, 3]);
+
+        let sharded = [
+            stub_task(0, false, false),
+            stub_task(0, false, false),
+            stub_task(1, false, false),
+            stub_task(1, false, false),
+        ];
+        let pair = Schedule::new(&sharded, 2);
+        assert_eq!(pair.next(0), Some(0));
+        assert_eq!(pair.next(1), Some(2));
+        assert_eq!(pair.next(0), Some(1));
+        // Worker 0 steals the remaining task of file 1 once file 0 is done.
+        assert_eq!(pair.next(0), Some(3));
+        assert_eq!(pair.next(1), None);
+    }
 
     #[test]
     fn a_stop_between_two_items_is_an_error() {

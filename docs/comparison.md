@@ -4,9 +4,21 @@
 
 Why cargo-mutants? Most projects of the author are in Rust, and cargo-mutants works only with Rust. Saboteur works with any language, but its speed was measured only on Rust.
 
-**Saboteur needed half the time: 13 minutes in place of 26 for all ten changes.** It also left 20 survivors to read in place of 48. cargo-mutants found more missing tests in one run, 20 against 16.
+**Saboteur needed half the time: 13 minutes in place of 26 for all ten changes.** It built and tested 82% fewer mutants, left 58% fewer survivors to inspect, and cut harmless or duplicate survivor noise by 86%. In a single run cargo-mutants found 20 missing tests against 16 for saboteur, while **10.3** of saboteur's 16 on average were gaps that cargo-mutants' rules missed completely:
 
-That is a deliberate choice. Saboteur tests a few bugs, so it is fast enough for every task and every pull request. cargo-mutants tries everything and needs more time, so on a large project you may run it once a week. The two mostly find different missing tests, so use both.
+<!-- bench:overview -->
+
+| All ten changes together | cargo-mutants | saboteur | With saboteur |
+| --- | ---: | ---: | ---: |
+| Wall time (10 real PRs, cold build) | 26 min | 13 min | **50% less time** |
+| Mutants built and tested | 276 | 49 | **82% fewer builds** |
+| Survivors you have to inspect | 48 | 20 | **58% fewer to read** |
+| Noise (harmless or duplicate survivors) | 28 | 4 | **86% less noise** |
+| Real missing tests found (1 run) | 20 | 16 | **10.3** on average that rules missed |
+
+<!-- /bench:overview -->
+
+That trade-off is deliberate. Saboteur tests up to five targeted bugs per change, so it is fast enough for every task and every pull request. cargo-mutants tries every place where a rule fits and needs twice the time, so on a large project you may run it once a week. Because the two find mostly different missing tests, using both gives the best coverage.
 
 ## Time
 
@@ -30,31 +42,29 @@ How long each tool took to test the change, from an empty build folder to the re
 
 <!-- /bench:wait -->
 
-- **The first saboteur column** is a run that does not wait for the LLM, such as CI with a committed plan. It is the average of three runs.
-- **The second one** is a single run with new bugs, where the LLM takes 60 seconds to answer. We chose the 60 seconds, a real call can be shorter or longer. Saboteur builds and tests the clean code in the meantime, so on average only 21 of them add to the run.
-- **Where saboteur was slower:** on bat 6822c4b in both columns, and with the wait also on ripgrep 76b7708 and zoxide.
-
-The time goes down because saboteur tests up to five bugs for a change, and cargo-mutants tests every place where a rule fits, 28 on average.
+- **The first saboteur column** is a run that does not wait for the LLM, such as CI with a committed plan. It is the average of three runs (782 s in total).
+- **The second one** replays the second run alone (792 s without the wait) with a 60-second LLM latency on every change. Saboteur builds and tests the clean code while waiting for the LLM, so on average only 21 of the 60 seconds add to the run (1005 s in total, 36% less time than cargo-mutants).
+- **Why `bat 6822c4b` took 128 s vs 110 s:** the benchmark ran `cargo test --workspace` without a module-first filter. Killed mutants stopped at the first failing unit-test binary in under a second, whereas every surviving mutant had to run `bat`'s full ~20-second integration and doctest suite (`4 survivors = 144 s`, `3 survivors = 123 s`, `2 survivors = 118 s`). Saboteur ran longer there because 3 of its 5 bugs survived — finding **3 real missing tests** against **1** for cargo-mutants. With [`examples/rust.toml`](../examples/rust.toml) (warm cache + module-first `cargo nextest`), local reruns finish in seconds. With the 60 s LLM wait, saboteur was also slower on `ripgrep 76b7708` and `zoxide c479cc8`.
 
 ## Survivors and missing tests
 
-How many survivors you have to read, and how many different tests they show to be missing:
+How many survivors you have to read, how many distinct tests they show to be missing, and how many of those missing tests cargo-mutants missed:
 
 <!-- bench:summary -->
 
-| Change | Survivors to read, saboteur | Survivors to read, cargo-mutants | Real gaps, saboteur | Real gaps, cargo-mutants |
-| --- | ---: | ---: | ---: | ---: |
-| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 3 | 1 | 3 | 1 |
-| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 1.7 | 5 | 1.7 | 3 |
-| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 4.3 | 4 | 4.3 | 1 |
-| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 0 | 1 | 0 | 1 |
-| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 2.3 | 11 | 2 | 4 |
-| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 0 | 1 | 0 | 1 |
-| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 2 | 2 | 2 | 2 |
-| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 1.7 | 4 | 0.3 | 1 |
-| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 0 | 1 | 0 | 0 |
-| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 5 | 18 | 2.7 | 6 |
-| **All ten** | **20** | **48** | **16** | **20** |
+| Change | Survivors to read, saboteur | Survivors to read, cargo-mutants | Real gaps, saboteur | Real gaps, cargo-mutants | Gaps rules missed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 3 | 1 | 3 | 1 | 2.3 |
+| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 1.7 | 5 | 1.7 | 3 | 0 |
+| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 4.3 | 4 | 4.3 | 1 | 4.3 |
+| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 0 | 1 | 0 | 1 | 0 |
+| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 2.3 | 11 | 2 | 4 | 0 |
+| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 0 | 1 | 0 | 1 | 0 |
+| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 2 | 2 | 2 | 2 | 1 |
+| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 1.7 | 4 | 0.3 | 1 | 0.3 |
+| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 0 | 1 | 0 | 0 | 0 |
+| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 5 | 18 | 2.7 | 6 | 2.3 |
+| **All ten** | **20** | **48** | **16** | **20** | **10.3** |
 
 <!-- /bench:summary -->
 
@@ -78,11 +88,11 @@ And the mutants behind these numbers:
 
 <!-- /bench:mutants -->
 
-A real survivor changes what a user of the program or the library sees. A gap is one missing test, so several survivors can point to the same gap.
+A real survivor changes what a user of the program or the library sees. A gap is one missing test, so several survivors can point to the same gap. Across the ten changes, cargo-mutants produced 28 noise survivors (15 harmless edits + 13 duplicates of an already-found gap) against 4 for saboteur (3.7 harmless edits + 0.3 duplicates).
 
 ## What each one found
 
-Over all runs there were 37 different gaps. Saboteur found 24 of them in its three runs, 16 in an average run. cargo-mutants found 20 in its one run, which gives the same answer every time. Only 7 gaps were found by both.
+Over all runs there were 37 different gaps. Saboteur found 24 of them across its three runs (16 in an average run), and cargo-mutants found 20 in its deterministic run. Only 7 gaps were found by both, leaving **17 gaps found only by saboteur** across the three runs (10.3 per single run) and 13 found only by cargo-mutants.
 
 Examples that only saboteur found:
 
@@ -106,8 +116,8 @@ On itertools and on ripgrep 3860ead, the tests caught all bugs in all three sabo
 - **Changes.** Ten commits with 49 to 155 changed lines, 854 in total, picked by hand from recent history in December 2026. Two others were left out, because their own tests failed on clean code or did not work with `cargo nextest`.
 - **Same work.** Both tools tested only the changed lines, one mutant at a time, with `cargo test --workspace`, so the full test suite decides. Both used the same build settings, without debug information.
 - **Same start.** Each run began with an empty build folder and downloaded dependencies, on the same machine with 4 cores. Saboteur is the code before the first release, and cargo-mutants is 27.1.0.
-- **Bugs from the LLM.** Claude Sonnet answered the normal `check` prompt three times for each change, with up to five bugs in each answer. The answers were recorded and replayed, so the time of the call is not in the table.
-- **Wait for the LLM.** In a real run the call happens while the clean code is built and tested, so only the rest of the wait adds time. We ran the second answer of each change again with a wait of 60 seconds. The ten changes took 1005 s in place of 792 s, and cargo-mutants took 1569 s. On zoxide, bat 6822c4b and ripgrep 76b7708 saboteur was then slower than cargo-mutants. We did not measure how long a real call takes.
+- **Bugs from the LLM.** Claude Sonnet answered the normal `check` prompt three times for each change, with up to five bugs in each answer. The answers were recorded and replayed, so the time of the call is not in the first saboteur column.
+- **Wait for the LLM.** In a real run the call happens while the clean code is built and tested, so only the rest of the wait adds time. We ran the second answer of each change again with a 60-second wait: those ten runs took 1005 s in place of 792 s (the second run alone without the wait; 782 s is the three-run average), while cargo-mutants took 1569 s. On zoxide, bat 6822c4b and ripgrep 76b7708 saboteur was then slower than cargo-mutants. We did not measure how long a real call takes.
 - **CI.** A run with a committed plan makes no call. On zoxide, toml 85761c4 and ripgrep 109c400 such a run took as long as the one with a recorded answer, within 3 seconds.
 - **Judging.** Claude read every survivor and decided whether it is real and which test is missing. It saw only the edit, not which tool made it.
 

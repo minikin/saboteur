@@ -14,15 +14,18 @@ fn read(report: &[u8]) -> Option<Vec<String>> {
     let mut failed = Vec::new();
     // The test case that is open now and has no failure yet.
     let mut current = None;
-    let mut suite = None;
+    let mut suites: Vec<Option<String>> = Vec::new();
     loop {
         buffer.clear();
         match reader.read_event_into(&mut buffer).ok()? {
             Event::Start(tag) if tag.local_name().as_ref() == "testsuite" => {
-                suite = value(&tag, "name");
+                suites.push(value(&tag, "name").or_else(|| suites.last()?.clone()));
+            },
+            Event::End(tag) if tag.local_name().as_ref() == "testsuite" => {
+                suites.pop();
             },
             Event::Start(tag) if tag.local_name().as_ref() == "testcase" => {
-                current = name(&tag, suite.as_deref());
+                current = name(&tag, suites.last().and_then(Option::as_deref));
             },
             Event::End(tag) if tag.local_name().as_ref() == "testcase" => current = None,
             Event::Start(tag) | Event::Empty(tag)
@@ -41,7 +44,7 @@ fn name(
     tag: &BytesStart<'_>,
     suite: Option<&str>,
 ) -> Option<String> {
-    let name = value(tag, "name")?;
+    let name = value(tag, "name").filter(|n| !n.is_empty())?;
     let class = value(tag, "classname").unwrap_or_default();
     let suite = suite.filter(|suite| !class.starts_with(suite));
     let parts = [suite.unwrap_or_default(), &class, &name];
@@ -81,11 +84,30 @@ mod tests {
             <testcase classname="a.b" name="passes" time="0.1"/>
             <testcase classname="a.b" name="says &lt;no&gt;"><failure message="x">text</failure><error/></testcase>
             <testcase classname="" name="breaks"><error message="y"/></testcase>
+            <testcase classname="" name=""><failure/></testcase>
             <testcase name="is skipped"><skipped/></testcase>
             <testcase name="prints"><system-out><![CDATA[<testcase name="fake"><failure/>]]></system-out></testcase>
             <error message="not inside a test"/>
             </testsuite></testsuites>"#;
         assert_eq!(failed_tests(report), ["s::a.b::says <no>", "s::breaks"]);
+    }
+
+    #[test]
+    fn nested_suites_restore_the_outer_suite_when_closed() {
+        let report = br#"<testsuite name="outer">
+            <testsuite name="empty"/>
+            <testsuite name="inner">
+                <testcase name="inside"><failure/></testcase>
+            </testsuite>
+            <testsuite>
+                <testcase name="inherited"><failure/></testcase>
+            </testsuite>
+            <testcase name="after"><failure/></testcase>
+        </testsuite>"#;
+        assert_eq!(
+            failed_tests(report),
+            ["inner::inside", "outer::inherited", "outer::after"]
+        );
     }
 
     #[test]

@@ -5443,3 +5443,274 @@ fn only_one_file_holds_a_mutant() {
         "{report:#}"
     );
 }
+
+#[test]
+fn a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run() {
+    let lab = Lab::new();
+    let slow = lab.path("slow_runs");
+    let config = lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        &format!(
+            "test = [[\"sh\", \"test.sh\"], [\"sh\", \"-c\", \"echo slow >> {}\"]]",
+            slow.display()
+        ),
+    );
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["kills_confirmed"]),
+        (0, &json!(true)),
+        "{report:#}"
+    );
+    let runs = fs::read_to_string(slow).unwrap();
+    assert_eq!(runs.lines().count(), 1, "{runs}");
+}
+
+#[test]
+fn an_open_survivor_runs_before_earlier_kills_and_saves_their_second_runs() {
+    let lab = Lab::new();
+    let log = lab.path("order");
+    lab.write("src/z.sh", "ok() { return 0; }\n");
+    lab.write(
+        "test.sh",
+        &format!(
+            "echo run >> {}\n. ./src/limit.sh\nallow 2 || exit 1\nallow 3 && exit 1\n. ./src/z.sh\nok || exit 0\n",
+            log.display()
+        ),
+    );
+    git(&lab.repo(), &["add", "-A"]);
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        mutant("-lt 3", "-lt 2"),
+        json!({"file": "src/z.sh", "search": "return 0", "replace": "return 1", "rationale": "r"}),
+    ]));
+    assert_eq!(lab.check().0, 1);
+
+    fs::write(&log, "").unwrap();
+    let (code, report) = lab.check();
+    assert_eq!(code, 1, "{report:#}");
+    let count = fs::read_to_string(&log).unwrap().lines().count();
+    assert_eq!(count, 4, "{report:#}");
+}
+
+#[test]
+fn cached_mutants_run_while_the_generator_works_on_another_file() {
+    let lab = Lab::new();
+    let tested = lab.path("cached_tested");
+    lab.write(
+        "test.sh",
+        &format!(
+            "grep -q -- '-le 3' src/limit.sh && : > {}\n{TEST}",
+            tested.display()
+        ),
+    );
+    git(&lab.repo(), &["add", "-A"]);
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+    assert_eq!(lab.check().0, 0);
+    fs::remove_file(&tested).unwrap();
+
+    lab.write("src/z.sh", "echo 1\n");
+    git(&lab.repo(), &["add", "-A"]);
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+    let answer_file = lab.path("z_answer");
+    fs::write(
+        &answer_file,
+        answer(&[
+            json!({"file": "src/z.sh", "search": "echo 1", "replace": "exit 1", "rationale": "r"}),
+        ]),
+    )
+    .unwrap();
+    let script = format!(
+        "#!/bin/sh\ncat > /dev/null\nfor _ in $(seq 1 200); do [ -e {0} ] && break; sleep 0.05; done\n\
+         [ -e {0} ] || exit 9\ncat {1}\n",
+        tested.display(),
+        answer_file.display()
+    );
+    fs::write(lab.path("generator"), script).unwrap();
+    fs::set_permissions(lab.path("generator"), fs::Permissions::from_mode(0o755)).unwrap();
+    let config = lab.config_with("\"test.sh\"]]", "\"-c\", \"sh test.sh && sh src/z.sh\"]]");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(code, 0, "{report:#}");
+}
+
+#[test]
+fn advise_shows_each_target_only_its_own_tests() {
+    let lab = Lab::new();
+    fs::create_dir_all(lab.repo().join("py")).unwrap();
+    lab.write("src/t_sh.test", "SHELL_ONLY_TEST_MARKER\n");
+    lab.write("py/app.py", "x = 1\n");
+    lab.write("py/t_py.test", "PYTHON_ONLY_TEST_MARKER\n");
+    git(&lab.repo(), &["add", "-A"]);
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+
+    let (sh_req, py_req) = (lab.path("sh_req"), lab.path("py_req"));
+    let (sh_ans, py_ans) = (lab.path("sh_ans"), lab.path("py_ans"));
+    fs::write(&sh_ans, answer(&[mutant("-lt 3", "-le 3")])).unwrap();
+    fs::write(
+        &py_ans,
+        answer(&[
+            json!({"file": "py/app.py", "search": "x = 1", "replace": "x = 2", "rationale": "r"}),
+        ]),
+    )
+    .unwrap();
+    let script = format!(
+        "#!/bin/sh\nreq=$(cat)\ncase \"$req\" in\n  *src/limit.sh*) printf '%s' \"$req\" > {}; cat {} ;;\n\
+           *) printf '%s' \"$req\" > {}; cat {} ;;\nesac\n",
+        sh_req.display(),
+        sh_ans.display(),
+        py_req.display(),
+        py_ans.display()
+    );
+    fs::write(lab.path("generator"), script).unwrap();
+    fs::set_permissions(lab.path("generator"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let base_cfg = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let cfg = base_cfg.replace("ignore = [", "ignore = [\"src/*.test\", \"py/*.test\", ")
+        + "tests = [\"src/*.test\"]\n\
+           [[target]]\nname = \"py\"\ninclude = [\"py/*.py\"]\ntests = [\"py/*.test\"]\n\
+           test = [[\"sh\", \"-c\", \"grep -q 'x = 1' py/app.py\"]]\n\
+           evidence = { format = \"exit-code\", killed = [1] }\n";
+    let cfg_path = lab.path("multi.toml");
+    fs::write(&cfg_path, cfg).unwrap();
+
+    let (code, report) = advise(&lab, &cfg_path);
+    assert_eq!(code, 0, "{report:#}");
+    let sh_prompt = fs::read_to_string(sh_req).unwrap();
+    let py_prompt = fs::read_to_string(py_req).unwrap();
+    assert!(
+        sh_prompt.contains("SHELL_ONLY_TEST_MARKER")
+            && !sh_prompt.contains("PYTHON_ONLY_TEST_MARKER")
+    );
+    assert!(
+        py_prompt.contains("PYTHON_ONLY_TEST_MARKER")
+            && !py_prompt.contains("SHELL_ONLY_TEST_MARKER")
+    );
+}
+
+#[test]
+fn a_deleted_file_without_normalized_code_needs_no_dismissal() {
+    let lab = Lab::new();
+    git(&lab.repo(), &["checkout", "-q", "main~1"]);
+    lab.change(&[("src/comments.sh", "# only a note\n\n")]);
+    git(&lab.repo(), &["checkout", "-qB", "main"]);
+    git(&lab.repo(), &["rm", "-q", "src/comments.sh"]);
+    git(&lab.repo(), &["commit", "-qm", "drop comment file"]);
+
+    let config = lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        "test = [[\"sh\", \"test.sh\"]]\nnormalize = [\"sed\", \"-e\", \"/^#/d\", \"-e\", \"/^$/d\"]",
+    );
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("NOT_APPLICABLE")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn placeholders_name_the_folder_and_the_stem_of_a_file() {
+    let lab = Lab::new();
+    fs::create_dir_all(lab.repo().join("src/sub")).unwrap();
+    lab.write("src/sub/calc.sh", "add() { echo 2; }\n");
+    git(&lab.repo(), &["add", "-A"]);
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+    let seen = lab.path("placeholders");
+    let config = lab.config_with("include = [\"src/*.sh\"]", "include = [\"src/**/*.sh\"]");
+    let text = fs::read_to_string(&config).unwrap().replace(
+        "test = [[\"sh\", \"test.sh\"]]",
+        &format!(
+            "test = [[\"sh\", \"-c\", \"printf '%s:%s\\n' '{{dir}}' '{{stem}}' >> {} && sh test.sh && grep -q 'echo 2' src/sub/calc.sh\"]]",
+            seen.display()
+        ),
+    );
+    fs::write(&config, text).unwrap();
+    lab.generator(&answer(&[
+        mutant("-lt 3", "-le 3"),
+        json!({"file": "src/sub/calc.sh", "search": "echo 2", "replace": "echo 3", "rationale": "r"}),
+    ]));
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(code, 0, "{report:#}");
+    let lines = fs::read_to_string(seen).unwrap();
+    assert!(lines.contains("src:limit\n"), "{lines}");
+    assert!(lines.contains("src/sub:calc\n"), "{lines}");
+}
+
+#[test]
+fn an_outside_config_with_the_same_name_does_not_hide_an_uncommitted_one() {
+    let lab = Lab::new();
+    let outside = lab.path("saboteur.toml");
+    fs::copy(lab.repo().join("saboteur.toml"), &outside).unwrap();
+    lab.write("saboteur.toml", "# dirty in repo\n");
+    let mut command = lab.command("check");
+    command.arg("--config").arg(&outside);
+    let (_, _, err) = output(command);
+    assert!(
+        err.contains("warning: uncommitted changes are not tested: saboteur.toml"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_shared_target_dir_in_the_project_cargo_config_does_not_replace_a_mutant() {
+    let lab = Lab::new();
+    let code = |two: u8, one: u8| {
+        format!(
+            "pub fn two() -> u8 {{ {two} }}\npub fn one() -> u8 {{ {one} }}\n\
+             #[test]\nfn t() {{ assert_eq!(one(), 1) }}\n"
+        )
+    };
+    with_the_rust_example(&lab, &code(1, 1), &code(2, 1));
+    let (user, target) = (lab.path("user"), lab.path("shared_target"));
+    let cfg = fs::read_to_string(lab.repo().join("saboteur.toml"))
+        .unwrap()
+        .replace("ignore = [", "ignore = [\".cargo/**\", ");
+    fs::create_dir_all(lab.repo().join(".cargo")).unwrap();
+    lab.write("saboteur.toml", &cfg);
+    lab.write(
+        ".cargo/config.toml",
+        &format!("[build]\ntarget-dir = {:?}\n", target.display()),
+    );
+    git(&lab.repo(), &["add", "-A"]);
+    git(&lab.repo(), &["commit", "-q", "--amend", "-m", "c"]);
+
+    git(
+        lab.repo().parent().unwrap(),
+        &[
+            "clone",
+            "-q",
+            lab.repo().to_str().unwrap(),
+            user.to_str().unwrap(),
+        ],
+    );
+    let build = lab.path("editor.sh");
+    let script = format!(
+        "grep -q '{{ 3 }}' src/lib.rs || exit 0\ncd {} && printf '%s' '{}' > src/lib.rs\n\
+         unset CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR\ncargo nextest run --workspace --no-run\n",
+        user.display(),
+        code(2, 7)
+    );
+    fs::write(&build, script).unwrap();
+    let changed = cfg.replacen(
+        "test = [",
+        &format!("test = [\n  [\"sh\", \"{}\"],", build.display()),
+        1,
+    );
+    let path = lab.path("editor.toml");
+    fs::write(&path, changed).unwrap();
+    lab.generator(&answer(&[in_lib("{ 2 }", "{ 3 }")]));
+    let mut command = lab.command("check");
+    command
+        .arg("--config")
+        .arg(&path)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        .env_remove("CARGO_BUILD_BUILD_DIR");
+    let (code, report) = lab.finish(command);
+    assert!(target.exists(), "the build of the user did not run");
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+}

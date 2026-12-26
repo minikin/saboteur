@@ -6,8 +6,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -16,9 +16,17 @@ use nix::unistd::Pid;
 
 use crate::stop::{Failure, Result, Stage, internal};
 
+const FIRST_POLL: Duration = Duration::from_micros(250);
 const POLL: Duration = Duration::from_millis(15);
 const GRACE: Duration = Duration::from_millis(1500);
 const TAIL_BYTES: u64 = 4000;
+
+static INHERITED_GIT_ENV: LazyLock<Vec<OsString>> = LazyLock::new(|| {
+    std::env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| name.to_string_lossy().starts_with("GIT_"))
+        .collect()
+});
 
 /// Set by SIGINT or SIGTERM. Every wait checks it, so no command outlives a cancelled run.
 #[derive(Clone, Default)]
@@ -177,10 +185,8 @@ fn prepare(
         );
     } else {
         // Git exports these inside hooks, and they would point the child at the caller's repository.
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("GIT_") {
-                command.env_remove(name);
-            }
+        for name in &*INHERITED_GIT_ENV {
+            command.env_remove(name);
         }
     }
     command.envs(spec.env.iter().map(|(k, v)| (k, v)));
@@ -204,6 +210,7 @@ pub fn run(
         failure
     })?;
     let mut timed_out = false;
+    let mut poll = FIRST_POLL;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| internal("wait", e))? {
             break status;
@@ -216,7 +223,8 @@ pub fn run(
             timed_out = true;
             break end_group(&mut child)?;
         }
-        sleep(POLL);
+        sleep(poll);
+        poll = (poll * 2).min(POLL);
     };
     // Helpers the command left behind, such as a dev server, must not reach the next mutant.
     let _ = killpg(group(&child), Signal::SIGKILL);
@@ -286,6 +294,23 @@ mod tests {
         assert_eq!((out.code, out.timed_out), (Some(7), false));
         assert_eq!(out.stdout().unwrap(), b"in");
         assert!(out.text().unwrap().contains("err"));
+    }
+
+    #[test]
+    fn explicit_git_env_is_applied_after_inherited_vars_are_cleared() {
+        let script = "printf '%s' \"$GIT_INDEX_FILE\"";
+        let argv = ["sh", "-c", script].map(str::to_owned);
+        let env = [("GIT_INDEX_FILE".to_owned(), OsString::from("/tmp/idx"))];
+        let spec = Spec {
+            argv: &argv,
+            cwd: Path::new("/"),
+            only_env: None,
+            env: &env,
+            stdin: None,
+            limit: Duration::from_secs(5),
+        };
+        let mut out = run(&spec, Stage::Test, &Interrupt::default()).unwrap();
+        assert_eq!(out.stdout().unwrap(), b"/tmp/idx");
     }
 
     #[test]
