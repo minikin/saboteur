@@ -48,6 +48,25 @@ pub struct SavedFile {
     pub mutants: Vec<SavedMutant>,
 }
 
+impl SavedFile {
+    /// Take in survivors of another version of this file, or of another file.
+    pub fn add_open(
+        &mut self,
+        survivors: impl IntoIterator<Item = SavedMutant>,
+    ) {
+        for saved in survivors {
+            match self
+                .mutants
+                .iter_mut()
+                .find(|m| m.mutant.is_same_edit(&saved.mutant))
+            {
+                Some(known) => known.open = true,
+                None => self.mutants.push(saved),
+            }
+        }
+    }
+}
+
 /// The command that asked for the mutants. Advice is written with the tests in view, so it must never count in a check.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -396,6 +415,21 @@ mod tests {
             search: search.into(),
             replace: replace.into(),
             rationale: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_second_copy_never_closes_a_survivor() {
+        let copy = |open| SavedMutant {
+            mutant: edit("a", "b"),
+            open,
+        };
+        for (first, second) in [(false, true), (true, false)] {
+            let mut file = SavedFile::default();
+            file.add_open([copy(first)]);
+            file.add_open([copy(second)]);
+            let open: Vec<bool> = file.mutants.iter().map(|m| m.open).collect();
+            assert_eq!(open, [true]);
         }
     }
 

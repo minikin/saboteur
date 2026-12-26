@@ -44,10 +44,14 @@ pub struct Run {
     unproved: BTreeMap<String, (String, String)>,
     /// Shared with the thread that builds the extra clones while the generator works.
     subjects: Arc<Vec<Subject>>,
+    /// Changed files without a line to mutate, in targets without a subject. The change can still break those targets.
+    beside: Vec<Subject>,
     mutants: Vec<MutantResult>,
     /// IDs and normalized results already tested, so one bug is not counted twice.
     seen: BTreeSet<String>,
     plan: Plan,
+    /// Files with survivors that are gone. Their code can live on in another one.
+    gone: BTreeSet<String>,
     plan_info: PlanInfo,
     /// Test files `advise` may show. Read once, from the clean clone.
     test_files: Vec<TestFile>,
@@ -68,6 +72,8 @@ struct Terms<'a> {
 struct Request {
     target: usize,
     batch: Vec<Segment>,
+    /// It also asks for the survivors of the files that are gone.
+    asks_for_gone: bool,
 }
 
 fn millis(duration: Duration) -> u64 {
@@ -82,9 +88,11 @@ impl Run {
             ignored: Vec::new(),
             unproved: BTreeMap::new(),
             subjects: Arc::default(),
+            beside: Vec::new(),
             mutants: Vec::new(),
             seen: BTreeSet::new(),
             plan: Plan::default(),
+            gone: BTreeSet::new(),
             plan_info: PlanInfo::default(),
             test_files: Vec::new(),
             tests_shown: None,
@@ -131,7 +139,7 @@ impl Run {
             clock,
             inputs.jobs > 1,
         )?;
-        first.set_up(&self.subjects, deadline)?;
+        first.set_up(self.subjects.iter().chain(&self.beside), deadline)?;
         self.drop_unchanged_runtime(&first)?;
         if self.subjects.is_empty() {
             return Ok(());
@@ -187,7 +195,7 @@ impl Run {
         home: &Home,
     ) -> Result<()> {
         say("building and testing the clean code");
-        for subject in self.subjects.iter() {
+        for subject in self.subjects.iter().chain(&self.beside) {
             crew.workers[0].prove(subject)?;
         }
         if self.inputs.jobs == 1 {
@@ -221,10 +229,23 @@ impl Run {
         // First, because it removes what does not fit the code of this run, and the old entries belong to other code.
         self.mark_open();
         if self.plan.files.values().any(|file| file.key.is_empty()) {
-            // Files with an answer keep it, because it is paid for. For the others the old mutants are better than none.
+            // Files with an answer keep it, because it is paid for. For the others the old mutants are better than none,
+            // together with the survivors that came from other files.
             let new = std::mem::replace(&mut self.plan.files, before.files);
-            let answered = new.into_iter().filter(|(_, file)| !file.key.is_empty());
-            self.plan.files.extend(answered);
+            for (path, mut file) in new {
+                if !file.key.is_empty() {
+                    self.plan.files.insert(path, file);
+                    continue;
+                }
+                file.mutants.retain(|m| m.open);
+                if !file.mutants.is_empty() {
+                    self.plan
+                        .files
+                        .entry(path)
+                        .or_default()
+                        .add_open(file.mutants);
+                }
+            }
         }
         crate::report::write_json(plan_path, &self.plan)?;
         result
@@ -243,6 +264,7 @@ impl Run {
             self.top_up(crew)?;
         }
         self.need_clear_results()?;
+        self.need_tests(&crew.workers[0])?;
         // A broken environment can also look like a mutant that does not build.
         let judged: BTreeSet<&str> = self
             .mutants
@@ -262,6 +284,33 @@ impl Run {
         crew.confirm(&judged)?;
         self.kills_confirmed = self.mutants.iter().any(|m| m.status == Status::Killed);
         Ok(())
+    }
+
+    /// The kills of one target say nothing about another one where no test ran.
+    fn need_tests(
+        &self,
+        worker: &Worker,
+    ) -> Result<()> {
+        let targets = &self.inputs.config.targets;
+        let beside: BTreeSet<usize> = self.beside.iter().map(|s| s.target).collect();
+        let changed = |path: &String| targets.iter().position(|t| t.covers(path).is_some());
+        let untested: BTreeSet<&str> = self
+            .unproved
+            .keys()
+            .filter_map(changed)
+            .filter(|index| beside.contains(index) && !worker.has_tested(*index))
+            .map(|index| targets[index].name.as_str())
+            .collect();
+        let is_dismissed = self.inputs.dismissals.contains_key(&self.diff_id());
+        if untested.is_empty() || is_dismissed || self.is_advice() {
+            return Ok(());
+        }
+        let untested: Vec<&str> = untested.into_iter().collect();
+        let message = format!(
+            "no line can be mutated and no test ran in target: {}",
+            untested.join(", ")
+        );
+        Err(Failure::new(Stage::NothingToMutate, message).into())
     }
 
     /// A mutant without a clear result can hide a gap. Only a reviewer can say that it does not matter.
@@ -312,8 +361,9 @@ impl Run {
         let (inputs, subjects) = (Arc::clone(&self.inputs), Arc::clone(&self.subjects));
         let interrupt = crew.interrupt.clone();
         let clean = Gate::default();
+        let beside = std::mem::take(&mut self.beside);
         let prove = || {
-            prove_one_of_each_target(&subjects, &mut crew.workers[0])?;
+            prove_one_of_each_target(&subjects, &beside, &mut crew.workers[0])?;
             clean.open(crew.workers[0].clock.deadline);
             let started = Instant::now();
             let workers = hire(&inputs, &subjects, home, crew, jobs, warm_up)?;
@@ -322,7 +372,7 @@ impl Run {
             crew.workers.extend(workers);
             Ok(())
         };
-        both(&interrupt, prove, || {
+        let result = both(&interrupt, prove, || {
             let terms = Terms {
                 deadline,
                 clean: &clean,
@@ -331,7 +381,9 @@ impl Run {
             self.ask(requests, missing, &terms)?;
             // The mutants are paid for. A crash from here on must not lose them.
             crate::report::write_json(plan_path, &self.plan)
-        })
+        });
+        self.beside = beside;
+        result
     }
 
     /// Every changed file must be ignored by a rule or belong to a target.
@@ -358,29 +410,62 @@ impl Run {
                 .find_map(|(i, t)| Some((i, t.covers(&change.path)?)));
             match covering {
                 None => uncovered.push(change.path),
-                Some((target, _)) if change.deleted() => {
-                    let harmless = self.has_no_code(target, &change)?;
-                    self.leave_out(&change, "deleted file", harmless);
-                },
                 Some((target, local)) => {
-                    let subject = self.subject(&change, target, local.to_owned())?;
-                    let same_code = self.is_same_code(&subject);
-                    let harmless = same_code && !change.changes_mode();
-                    if same_code {
-                        self.leave_out(&change, "no runtime change", harmless);
-                    } else if subject.touched.is_empty() {
-                        self.leave_out(&change, "no production line left to mutate", harmless);
-                    } else {
-                        subjects.push(subject);
-                    }
+                    let local = local.to_owned();
+                    subjects.extend(self.subject_or_beside(&change, target, local)?);
                 },
             }
         }
         if uncovered.is_empty() {
+            self.forget_removed_targets()?;
             return Ok(subjects);
         }
         let message = format!("no target or ignore rule covers: {}", uncovered.join(", "));
         Err(Failure::new(Stage::Uncovered, message).into())
+    }
+
+    /// A file without a line to mutate goes to `beside`, unless its change is harmless.
+    fn subject_or_beside(
+        &mut self,
+        change: &Change,
+        target: usize,
+        local: String,
+    ) -> Result<Option<Subject>> {
+        if change.deleted() {
+            let harmless = self.has_no_code(target, change)?;
+            self.leave_out(change, "deleted file", harmless);
+            // Also without code, because a `mod` line that still names the file breaks the build.
+            self.beside.push(Subject::deleted(target));
+            return Ok(None);
+        }
+        let subject = self.subject(change, target, local)?;
+        let same_code = self.is_same_code(&subject);
+        if !same_code && !subject.touched.is_empty() {
+            return Ok(Some(subject));
+        }
+        let rule = if same_code {
+            "no runtime change"
+        } else {
+            "no production line left to mutate"
+        };
+        let harmless = same_code && !change.changes_mode();
+        self.leave_out(change, rule, harmless);
+        if !harmless {
+            self.beside.push(subject);
+        }
+        Ok(None)
+    }
+
+    /// A target whose whole folder is gone has nothing that could be built or tested.
+    fn forget_removed_targets(&mut self) -> Result<()> {
+        if self.beside.is_empty() {
+            return Ok(());
+        }
+        let files = self.inputs.repo.files(&self.inputs.head)?;
+        let targets = &self.inputs.config.targets;
+        self.beside
+            .retain(|s| files.iter().any(|f| targets[s.target].local(f).is_some()));
+        Ok(())
     }
 
     fn leave_out(
@@ -454,15 +539,7 @@ impl Run {
             None => Lines::new(),
         };
         let base = base_text.as_deref().unwrap_or("");
-        // A base that does not parse hides nothing, which can only ask for more.
-        let base_hidden = match self.inputs.config.targets[target].language {
-            Some(Language::Rust) => rust_lang::test_lines(base).unwrap_or_default(),
-            None => Lines::new(),
-        };
-        let mut touched = lines::touched((base, &base_hidden), (&head_text, &hidden));
-        if touched.is_empty() {
-            touched = lines::near_blank_changes(base, (&head_text, &hidden));
-        }
+        let touched = self.touched_lines(target, base, (&head_text, &hidden));
         Ok(Subject {
             path: path.clone(),
             local,
@@ -476,6 +553,36 @@ impl Run {
             hidden,
             head_key: String::new(),
         })
+    }
+
+    fn touched_lines(
+        &self,
+        target: usize,
+        base: &str,
+        (head, hidden): (&str, &Lines),
+    ) -> Lines {
+        let target = &self.inputs.config.targets[target];
+        let (base_hidden, in_text) = match target.language {
+            // A base that does not parse hides nothing, which can only ask for more.
+            Some(Language::Rust) => (
+                rust_lang::test_lines(base).unwrap_or_default(),
+                rust_lang::text_lines(base)
+                    .ok()
+                    .zip(rust_lang::text_lines(head).ok()),
+            ),
+            None => (Lines::new(), None),
+        };
+        let mut touched = lines::touched((base, &base_hidden), (head, hidden));
+        // Whether an empty line matters, `normalize` says only for the whole file. Beside another change nobody knows, and
+        // the code around every new empty line would count as changed.
+        if in_text.is_some() || target.normalize.is_none() || touched.is_empty() {
+            touched.extend(lines::near_blank_changes(
+                (base, &base_hidden),
+                (head, hidden),
+                in_text.as_ref(),
+            ));
+        }
+        touched
     }
 
     fn used_targets(&self) -> Vec<(usize, &Target)> {
@@ -505,18 +612,21 @@ impl Run {
                 None => worker.normalize(&subject, "")?.ok(),
             };
             if worker.knows_syntax(&subject) && base.as_ref() == Some(&head) {
-                if let Some(versions) = subject.new_mode {
-                    self.unproved.insert(subject.path.clone(), versions);
-                }
                 self.ignored.push(Ignored {
-                    path: subject.path,
+                    path: subject.path.clone(),
                     rule: "no runtime change".to_owned(),
                 });
+                if let Some(versions) = subject.new_mode.clone() {
+                    self.unproved.insert(subject.path.clone(), versions);
+                    self.beside.push(subject);
+                }
             } else {
                 subject.head_key = head;
                 kept.push(subject);
             }
         }
+        let used: BTreeSet<usize> = kept.iter().map(|s| s.target).collect();
+        self.beside.retain(|s| !used.contains(&s.target));
         self.subjects = Arc::new(kept);
         Ok(())
     }
@@ -567,10 +677,11 @@ impl Run {
             settings.push_str(" advise");
         }
         // Without the test code, so that a new test for a survivor keeps the other mutants. An empty line often comes
-        // with a new test module, and it carries no mutant.
+        // with a new test module. It can also be part of a string, and then only a parser sees the difference.
+        let has_parser = target.normalize.is_some() || target.language.is_some();
         let mut code = String::new();
         for (line, text) in (1..).zip(lines::split(&subject.head_text)) {
-            if !subject.hidden.contains(&line) && !text.trim().is_empty() {
+            if !(subject.hidden.contains(&line) || has_parser && text.trim().is_empty()) {
                 code.push(if subject.touched.contains(&line) {
                     '+'
                 } else {
@@ -579,33 +690,42 @@ impl Run {
                 code.push_str(text);
             }
         }
-        sha256(&[code.as_bytes(), settings.as_bytes()])
+        let runtime = if has_parser { &subject.head_key } else { "" };
+        sha256(&[code.as_bytes(), runtime.as_bytes(), settings.as_bytes()])
     }
 
     /// Reuse what still fits. Returns the files that need new mutants, and the requests for them.
     fn open_requests(&mut self) -> Result<(Vec<usize>, Vec<Request>)> {
         let mut missing = Vec::new();
-        for (index, subject) in self.subjects.iter().enumerate() {
+        let subjects = Arc::clone(&self.subjects);
+        for (index, subject) in subjects.iter().enumerate() {
             let key = self.plan_key(subject);
-            let fits = |m: &SavedMutant| {
-                plan::apply(&m.mutant, &subject.head_text, &subject.hidden).is_ok()
-            };
+            let applied =
+                |m: &SavedMutant| plan::apply(&m.mutant, &subject.head_text, &subject.hidden).ok();
+            let fits = |m: &SavedMutant| applied(m).is_some();
             let saved = self.plan.files.get(&subject.path);
             if saved.is_some_and(|s| s.key == key && s.mutants.iter().all(fits)) {
                 continue;
             }
             let saved = self.plan.files.remove(&subject.path);
-            let (mutants, outdated): (Vec<_>, Vec<_>) = saved
-                .into_iter()
-                .flat_map(|file| file.mutants)
-                .filter(|m| m.open)
-                .partition(fits);
-            let outdated = outdated.into_iter().map(|m| m.mutant);
-            self.plan_info.outdated_survivors.extend(outdated);
-            let file = SavedFile {
-                key: String::new(),
-                mutants,
-            };
+            let mut file = SavedFile::default();
+            for saved in saved.into_iter().flat_map(|file| file.mutants) {
+                let head = &subject.head_text;
+                let can_test =
+                    |(text, _): (String, _)| lines::edit_stays_on(&subject.touched, head, &text);
+                if !saved.open {
+                    continue;
+                }
+                // The code can have moved to another file. When the same text still stands here, nobody knows which of the
+                // two is meant, so both keep the survivor.
+                let moved =
+                    !applied(&saved).is_some_and(can_test) && self.move_survivor(&saved, true);
+                if fits(&saved) {
+                    file.mutants.push(saved);
+                } else if !moved {
+                    self.plan_info.outdated_survivors.push(saved.mutant);
+                }
+            }
             self.plan.files.insert(subject.path.clone(), file);
             missing.push(index);
         }
@@ -622,12 +742,13 @@ impl Run {
                 .iter()
                 .copied()
                 .filter(|&i| self.subjects[i].target == target);
-            requests.extend(
-                self.requests_for(wanted)?
-                    .into_iter()
-                    .map(|batch| Request { target, batch }),
-            );
+            requests.extend(self.requests_for(wanted)?.into_iter().map(|batch| Request {
+                target,
+                batch,
+                asks_for_gone: false,
+            }));
         }
+        self.choose_who_asks_for_gone(&mut requests);
         let limit = self.inputs.config.limits.max_generator_calls;
         if requests.len() > limit {
             let message = format!(
@@ -639,12 +760,29 @@ impl Run {
         Ok((missing, requests))
     }
 
+    /// The code of a file that is gone most likely lives on in a new one. When no request has a new file, any can have it.
+    fn choose_who_asks_for_gone(
+        &self,
+        requests: &mut [Request],
+    ) {
+        if self.gone.is_empty() {
+            return;
+        }
+        let added = |part: &Segment| {
+            let subject = self.subjects.iter().find(|s| s.path == part.file);
+            subject.is_some_and(|s| s.base_text.is_none())
+        };
+        let any_added = requests.iter().any(|r| r.batch.iter().any(added));
+        for request in requests {
+            request.asks_for_gone = !any_added || request.batch.iter().any(added);
+        }
+    }
+
     /// The survivors of a renamed file move with its code. When it fits several new files, each of them gets a copy.
     fn follow_renames(&mut self) -> Result<()> {
         if self.plan.files.is_empty() {
             return Ok(());
         }
-        let any_added = self.subjects.iter().any(|s| s.base_text.is_none());
         let at_head = self.inputs.repo.files(&self.inputs.head)?;
         let at_head: BTreeSet<String> = at_head.into_iter().collect();
         let old = std::mem::take(&mut self.plan.files);
@@ -653,18 +791,11 @@ impl Run {
             .partition(|(path, _)| at_head.contains(path));
         self.plan.files = kept;
         for (path, file) in gone {
-            let mut waiting = Vec::new();
-            for saved in file.mutants.into_iter().filter(|m| m.open) {
-                if self.move_survivor(&saved) {
-                    continue;
-                }
-                if any_added {
-                    self.plan_info.outdated_survivors.push(saved.mutant);
-                } else {
-                    waiting.push(saved);
-                }
-            }
+            let mut waiting = file.mutants;
+            // A file that was renamed before this change can hold it outside the changed lines.
+            waiting.retain(|m| m.open && !self.move_survivor(m, false));
             if !waiting.is_empty() {
+                self.gone.insert(path.clone());
                 let file = SavedFile {
                     key: file.key,
                     mutants: waiting,
@@ -672,32 +803,64 @@ impl Run {
                 self.plan.files.insert(path, file);
             }
         }
+        self.follow_code_out_of_restored_files();
         Ok(())
+    }
+
+    /// A file that is back to its old text is no longer part of the change, but its code can live on in one that is. When
+    /// the text of a survivor still stands in the file, the same text elsewhere is other code.
+    fn follow_code_out_of_restored_files(&mut self) {
+        let subjects: BTreeSet<&String> = self.subjects.iter().map(|s| &s.path).collect();
+        let restored: Vec<String> = self.plan.files.keys().cloned().collect();
+        let restored: Vec<String> = restored
+            .into_iter()
+            .filter(|path| !subjects.contains(path))
+            .collect();
+        for path in restored {
+            let Some(text) = self.inputs.repo.file_at(&self.inputs.head, &path) else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&text);
+            let covering = self.inputs.config.targets.iter();
+            let is_rust = covering
+                .filter(|t| t.covers(&path).is_some())
+                .any(Target::is_rust);
+            let hidden = if is_rust {
+                rust_lang::test_lines(&text).unwrap_or_default()
+            } else {
+                Lines::new()
+            };
+            let mut file = self.plan.files.remove(&path).unwrap_or_default();
+            file.mutants.retain(|m| {
+                !m.open
+                    || plan::apply(&m.mutant, &text, &hidden).is_ok()
+                    || !self.move_survivor(m, true)
+            });
+            self.plan.files.insert(path, file);
+        }
     }
 
     /// Give it to every changed file that it fits. The code can also have moved into a file that was there before.
     fn move_survivor(
         &mut self,
         saved: &SavedMutant,
+        only_to_changed_lines: bool,
     ) -> bool {
         let mut moved = false;
         for subject in self.subjects.iter() {
-            if plan::apply(&saved.mutant, &subject.head_text, &subject.hidden).is_err() {
+            let head = &subject.head_text;
+            let Ok((text, _)) = plan::apply(&saved.mutant, head, &subject.hidden) else {
+                continue;
+            };
+            // An edit of an unchanged line would prove nothing.
+            if only_to_changed_lines && !lines::edit_stays_on(&subject.touched, head, &text) {
                 continue;
             }
             moved = true;
+            let mut copy = saved.clone();
+            copy.mutant.file.clone_from(&subject.path);
             let file = self.plan.files.entry(subject.path.clone()).or_default();
-            let known = file
-                .mutants
-                .iter_mut()
-                .find(|m| m.mutant.is_same_edit(&saved.mutant));
-            if let Some(known) = known {
-                known.open = true;
-            } else {
-                let mut copy = saved.clone();
-                copy.mutant.file.clone_from(&subject.path);
-                file.mutants.push(copy);
-            }
+            file.add_open([copy]);
         }
         moved
     }
@@ -711,6 +874,16 @@ impl Run {
         let (mutants, answered, outcome) = self.generate(requests, terms)?;
         for mutant in mutants {
             self.remember(mutant);
+        }
+        // Without a new file the code can also have moved in an earlier commit, so its survivors wait for a wider run.
+        let any_added = self.subjects.iter().any(|s| s.base_text.is_none());
+        let asked = |number: &usize| requests[*number].asks_for_gone;
+        if any_added && answered.iter().any(asked) {
+            for path in std::mem::take(&mut self.gone) {
+                let file = self.plan.files.remove(&path).unwrap_or_default();
+                let asked = file.mutants.into_iter().map(|m| m.mutant);
+                self.plan_info.outdated_survivors.extend(asked);
+            }
         }
         // A file is done when every request with a part of it has an answer.
         let unanswered: BTreeSet<&str> = requests
@@ -838,11 +1011,14 @@ impl Run {
         let is_added = |path: &&str| subject(path).is_some_and(|s| s.base_text.is_none());
         let any_added = files.iter().any(is_added);
         let is_here = |file: &str| files.contains(file) || any_added && subject(file).is_none();
+        let gone = self.gone.iter().filter(|_| request.asks_for_gone);
+        let gone = gone.filter_map(|path| self.plan.files.get(path));
         let outdated: Vec<&Mutant> = self
             .plan_info
             .outdated_survivors
             .iter()
             .filter(|m| is_here(&m.file))
+            .chain(gone.flat_map(|file| file.mutants.iter().map(|m| &m.mutant)))
             .collect();
         let body = plan::request(
             &request.batch,
@@ -884,7 +1060,11 @@ impl Run {
                     clean: &Gate::default(),
                     interrupt: &crew.interrupt,
                 };
-                let request = [Request { target, batch }];
+                let request = [Request {
+                    target,
+                    batch,
+                    asks_for_gone: false,
+                }];
                 let (mutants, _, outcome) = self.generate(&request, &terms)?;
                 outcome?;
                 for mutant in &mutants {
@@ -1197,14 +1377,16 @@ impl Run {
     }
 }
 
-/// The other files of a target follow when they get a mutant.
+/// The other files of a target follow when they get a mutant. The ones beside them never get one.
 fn prove_one_of_each_target(
     subjects: &[Subject],
+    beside: &[Subject],
     worker: &mut Worker,
 ) -> Result<()> {
     say("building and testing the clean code");
     let mut targets = BTreeSet::new();
-    for subject in subjects.iter().filter(|s| targets.insert(s.target)) {
+    let first = subjects.iter().filter(|s| targets.insert(s.target));
+    for subject in first.chain(beside) {
         worker.prove(subject)?;
     }
     say("the clean code passes its tests");
@@ -1232,7 +1414,7 @@ fn hire(
             clock,
             true,
         )?;
-        worker.set_up(subjects, deadline)?;
+        worker.set_up(subjects.iter(), deadline)?;
         worker.clock.baseline_left = left(deadline);
         if warm_up {
             // One file of each target compiles nearly everything. The clean runs that count come later, side by side.

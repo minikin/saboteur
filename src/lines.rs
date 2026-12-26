@@ -11,13 +11,18 @@ pub fn split(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
 }
 
-/// Hidden lines look empty, so code that moves in or out of a test counts as added or removed.
+/// The lines that count, each with its number. Without the hidden ones, code that moves in or out of a test counts as
+/// added or removed, and a longer test changes nothing.
 fn visible<'a>(
     text: &'a str,
     hidden: &Lines,
-) -> Vec<&'a str> {
-    let hide = |(index, line)| if hidden.contains(&index) { "\n" } else { line };
-    (1..).zip(split(text)).map(hide).collect()
+) -> (Vec<usize>, Vec<&'a str>) {
+    let lines = (1..).zip(split(text));
+    lines.filter(|(line, _)| !hidden.contains(line)).unzip()
+}
+
+fn is_code(line: &str) -> bool {
+    !line.trim().is_empty()
 }
 
 /// New-side lines with code that were added or changed. Where code only went away, the nearest code on both sides
@@ -26,8 +31,7 @@ pub fn touched(
     (base, base_hidden): (&str, &Lines),
     (head, head_hidden): (&str, &Lines),
 ) -> Lines {
-    let (old, new) = (visible(base, base_hidden), visible(head, head_hidden));
-    let is_code = |line: &str| !line.trim().is_empty();
+    let ((_, old), (numbers, new)) = (visible(base, base_hidden), visible(head, head_hidden));
     let mut lines = Lines::new();
     for op in capture_diff_slices(Algorithm::Myers, &old, &new) {
         if op.tag() == DiffTag::Equal {
@@ -36,34 +40,55 @@ pub fn touched(
         let range = op.new_range();
         let changed: Vec<usize> = range.clone().filter(|&index| is_code(new[index])).collect();
         if changed.is_empty() && old[op.old_range()].iter().any(|line| is_code(line)) {
-            lines.extend(neighbours(&new, range));
+            lines.extend(neighbours(&new, range).map(|index| numbers[index]));
         }
-        lines.extend(changed.into_iter().map(|index| index + 1));
+        lines.extend(changed.into_iter().map(|index| numbers[index]));
     }
     lines
 }
 
-/// The nearest code around changed blank lines, which can be part of a string.
+/// The nearest code around changed blank lines. They can be part of a string. `in_text` has the lines
+/// of the base and of the head that are. Without it, nobody knows, and every blank line counts.
 pub fn near_blank_changes(
-    base: &str,
-    (head, hidden): (&str, &Lines),
+    (base, base_hidden): (&str, &Lines),
+    (head, head_hidden): (&str, &Lines),
+    in_text: Option<&(Lines, Lines)>,
 ) -> Lines {
-    let (old, new) = (split(base), visible(head, hidden));
-    capture_diff_slices(Algorithm::Myers, &old, &new)
-        .iter()
-        .filter(|op| op.tag() != DiffTag::Equal)
-        .flat_map(|op| neighbours(&new, op.new_range()))
-        .collect()
+    let ((old_numbers, old), (numbers, new)) =
+        (visible(base, base_hidden), visible(head, head_hidden));
+    let mut lines = Lines::new();
+    for op in capture_diff_slices(Algorithm::Myers, &old, &new) {
+        if op.tag() == DiffTag::Equal {
+            continue;
+        }
+        let (before, after) = (op.old_range(), op.new_range());
+        let mut changed = old[before.clone()].iter().chain(&new[after.clone()]);
+        let has_code = changed.any(|line| is_code(line));
+        let mut places = Vec::new();
+        for index in after.clone().filter(|&index| !is_code(new[index])) {
+            if in_text.map_or(!has_code, |(_, head)| head.contains(&numbers[index])) {
+                places.push(index..index + 1);
+            }
+        }
+        let counts = |number| in_text.is_none_or(|(base, _)| base.contains(number));
+        if !has_code && old_numbers[before].iter().any(counts) {
+            places.push(after);
+        }
+        for place in places {
+            lines.extend(neighbours(&new, place).map(|index| numbers[index]));
+        }
+    }
+    lines
 }
 
 fn neighbours(
     lines: &[&str],
     range: Range<usize>,
 ) -> impl Iterator<Item = usize> {
-    let code = |index: &usize| !lines[*index].trim().is_empty();
+    let code = |index: &usize| is_code(lines[*index]);
     let before = (0..range.start).rev().find(code);
     let after = (range.end..lines.len()).find(code);
-    before.into_iter().chain(after).map(|index| index + 1)
+    before.into_iter().chain(after)
 }
 
 /// True when every line that `edited` changes in `head` is an allowed line. An insertion needs an allowed neighbour.

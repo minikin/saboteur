@@ -168,7 +168,7 @@ fn repair(failure: &Failure) -> Option<&'static str> {
 }
 
 /// Text from an LLM or a command must not control the terminal.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     static COLORS: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"\x1b\[[0-9;:?]*[A-Za-z]").ok());
     let text = match &*COLORS {

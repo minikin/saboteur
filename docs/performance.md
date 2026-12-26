@@ -1,6 +1,6 @@
 # Performance
 
-Most of a run is your own build and tests. In `check`, the command that catches a mutant runs a second time, so that one flaky failure does not count as a kill. Saboteur itself takes next to nothing. These are the ways to make it faster, best first.
+Most of a run is your own build and tests. In `check`, the command that catches a mutant runs a second time, so that one flaky failure does not count as a kill. A third run is needed only when the first two name different failed tests. Saboteur itself takes next to nothing. These are the ways to make it faster, best first.
 
 ## Run fewer and faster tests
 
@@ -18,6 +18,8 @@ env = { CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_TEST_DEBUG = "0" }
 
 On a change in ripgrep, 12 mutants took 45 s in place of 51 s, and the build folder shrank from 721 MB to 407 MB.
 
+`CARGO_ENCODED_RUSTFLAGS` in `env` replaces `build.rustflags` and every `target.*.rustflags` of your Cargo config, and also `RUSTFLAGS` from your shell. [`examples/rust.toml`](../examples/rust.toml) sets it to `--cap-lints=warn`, because a project that denies warnings would reject every mutant that leaves something unused, and nobody would see it. When your build needs other flags, such as a linker, repeat them there, with `\u001f` between two flags.
+
 Use one build for everything. In [`examples/rust.toml`](../examples/rust.toml), `check` and both test commands build the whole workspace with the same options, so Cargo builds each mutant once.
 
 This has a price in a workspace. All crates that depend on the change are rebuilt for each mutant, also when the fast tests of the changed crate catch it. And features are unified across the workspace, so a crate can be tested with features that it does not enable itself. For a very large workspace, or for crates that need their own features, use `-p {package}` in place of `--workspace` in `check` and in all test commands. Then the tests of other crates do not run, and a bug that only they notice counts as a survivor.
@@ -32,7 +34,7 @@ The private clone and its build stay in the cache folder, and only the first run
 
 **It can give a wrong result.** Tests that share a port, a database or a fixed folder can break each other, and the failure looks like a caught bug. Saboteur lowers the risk:
 
-- Each job has its own clone and its own `TMPDIR`. With `language = "rust"` it also has its own build folder.
+- Each job has its own clone and its own `TMPDIR`, and with `language = "rust"` its own build folder.
 - The clean tests run in all clones at the same time before the first mutant, and again after the last caught one, unless `check` found a survivor. A failure is `BLOCKED`.
 
 This finds most conflicts, but it cannot prove that there are none. Keep one job in the run that decides about a merge, unless you know that your tests can run side by side.

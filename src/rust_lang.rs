@@ -1,7 +1,9 @@
 //! What the tool knows about Rust: test-only items, tokens without comments, and how a file maps to a Cargo target.
 
+use std::env::var_os;
+use std::fs::read_to_string;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use proc_macro2::{Spacing, TokenStream, TokenTree};
@@ -23,6 +25,32 @@ pub fn test_lines(source: &str) -> Result<Lines, String> {
     Ok(finder.lines)
 }
 
+/// The lines that begin inside a string. An empty line among them is part of the program.
+pub fn text_lines(source: &str) -> Result<Lines, String> {
+    fn collect(
+        tokens: TokenStream,
+        lines: &mut Lines,
+    ) {
+        for token in tokens {
+            match token {
+                TokenTree::Group(group) => collect(group.stream(), lines),
+                other => lines.extend(other.span().start().line + 1..=other.span().end().line),
+            }
+        }
+    }
+    let tokens = TokenStream::from_str(source).map_err(|e| format!("not valid Rust: {e}"))?;
+    let mut lines = Lines::new();
+    collect(tokens, &mut lines);
+    Ok(lines)
+}
+
+/// The rest of a line after an item. A comment that goes on in the next line is not empty, because without its first line
+/// the other ones would mean something else.
+fn has_no_code(text: &str) -> bool {
+    let is_empty = |text: &str| TokenStream::from_str(text).is_ok_and(|tokens| tokens.is_empty());
+    text.trim_start().starts_with("//") || is_empty(text)
+}
+
 struct Finder<'s> {
     source: Vec<&'s str>,
     lines: Lines,
@@ -34,23 +62,17 @@ impl Finder<'_> {
         item: &impl Spanned,
     ) {
         let (start, end) = (item.span().start(), item.span().end());
-        let blank = |text: String| text.trim().is_empty();
         let before = self
             .source
             .get(start.line - 1)
-            .map(|l| l.chars().take(start.column).collect());
+            .map(|l| l.chars().take(start.column).collect::<String>());
         let after = self
             .source
             .get(end.line - 1)
             .map(|l| l.chars().skip(end.column).collect::<String>());
-        let after = after.map(|text| {
-            if text.trim_start().starts_with("//") {
-                String::new()
-            } else {
-                text
-            }
-        });
-        if before.is_some_and(blank) && after.is_some_and(blank) {
+        if before.is_some_and(|text| text.trim().is_empty())
+            && after.is_some_and(|text| has_no_code(&text))
+        {
             self.lines.extend(start.line..=end.line);
         }
     }
@@ -121,6 +143,95 @@ fn implies_test(condition: &Meta) -> bool {
     } else {
         list.path.is_ident("any") && !parts.is_empty() && parts.iter().all(implies_test)
     }
+}
+
+/// The names of the failed tests in the output of `cargo nextest` or `cargo test`, each with its test program, because two
+/// programs can have a test of the same name.
+pub fn failed_tests(output: &str) -> Vec<String> {
+    let nextest = failed_in_nextest(output);
+    if nextest.is_empty() {
+        failed_in_cargo_test(output)
+    } else {
+        nextest
+    }
+}
+
+/// The summary has one line for each test that failed in the end: `FAIL [   0.005s] (1/3) shop::api tests::timeout`.
+fn failed_in_nextest(output: &str) -> Vec<String> {
+    let name = |line: &str| {
+        let (state, rest) = line.trim().split_once(" [")?;
+        let failed = ["FAIL", "SIG", "ABORT", "TIMEOUT", "TMT"]
+            .iter()
+            .any(|word| state.contains(word));
+        let name = rest.split_once("] ")?.1;
+        let name = match name.strip_prefix('(') {
+            Some(count) => count.split_once(") ")?.1,
+            None => name,
+        };
+        failed.then(|| name.to_owned())
+    };
+    let summary = output
+        .rsplit_once(" Summary [")
+        .map_or("", |(_, summary)| summary);
+    summary.lines().skip(1).filter_map(name).collect()
+}
+
+/// Standard output has the tests and standard error the programs, both in the same order:
+/// `Running unittests src/lib.rs (target/debug/deps/shop-ccd5514ba7ba7e0a)`.
+fn failed_in_cargo_test(output: &str) -> Vec<String> {
+    let program = |line: &str| {
+        let line = line.trim();
+        if let Some(library) = line.strip_prefix("Doc-tests ") {
+            return Some(library.to_owned());
+        }
+        let (source, path) = line.strip_prefix("Running ")?.split_once(" (")?;
+        let (name, _hash) = path.rsplit(['/', '\\']).next()?.rsplit_once('-')?;
+        Some(format!(
+            "{name} {}",
+            source.trim_start_matches("unittests ")
+        ))
+    };
+    let programs: Vec<String> = output.lines().filter_map(program).collect();
+    let mut started = 0_usize;
+    let mut failed = Vec::new();
+    for line in output.lines().map(str::trim) {
+        if line.starts_with("running ") && (line.ends_with(" test") || line.ends_with(" tests")) {
+            started += 1;
+        }
+        let name = line
+            .strip_prefix("test ")
+            .and_then(|name| name.strip_suffix(" ... FAILED"));
+        if let Some(name) = name {
+            let program = started.checked_sub(1).and_then(|index| programs.get(index));
+            failed.push(program.map_or_else(|| name.to_owned(), |p| format!("{p} {name}")));
+        }
+    }
+    failed
+}
+
+/// Does the user send the builds of all projects to one folder? `key` is a setting in `[build]` of Cargo's config. A
+/// relative path in a variable stays inside the clone.
+pub fn is_shared_by_user(key: &str) -> bool {
+    let variable = key.replace('-', "_").to_uppercase();
+    let mut names = vec![format!("CARGO_BUILD_{variable}")];
+    if key == "target-dir" {
+        names.push("CARGO_TARGET_DIR".to_owned());
+    }
+    let is_absolute = |name: &String| var_os(name).is_some_and(|dir| Path::new(&dir).is_absolute());
+    let home = var_os("CARGO_HOME").map(PathBuf::from);
+    let home = home.or_else(|| Some(Path::new(&var_os("HOME")?).join(".cargo")));
+    let in_config = |home: PathBuf| {
+        let config = ["config.toml", "config"]
+            .iter()
+            .find_map(|name| read_to_string(home.join(name)).ok());
+        let config: Option<toml::Table> = config.and_then(|text| text.parse().ok());
+        config.is_some_and(|config| {
+            config
+                .get("build")
+                .is_some_and(|build| build.get(key).is_some())
+        })
+    };
+    names.iter().any(is_absolute) || home.is_some_and(in_config)
 }
 
 /// The tokens of the code that runs outside tests. Comments, doc comments, spacing and test items are gone.
@@ -267,6 +378,56 @@ fn module_path(inside: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_comment_beside_a_test_module_is_no_code() {
+        for (before, after, hidden) in [
+            ("", " /* tests */", true),
+            ("/* tests */ ", "// tests", false),
+            ("", " /* goes\non */", false),
+            ("", " /* a */ fn b() {}", false),
+            ("fn a() {} /* b */ ", "", false),
+        ] {
+            let source = format!("{before}#[cfg(test)]\nmod t {{\n}}{after}\n");
+            let lines = test_lines(&source).unwrap();
+            assert_eq!(lines == Lines::from([1, 2, 3]), hidden, "{source}");
+        }
+    }
+
+    #[test]
+    fn only_lines_that_begin_inside_a_string_belong_to_it() {
+        let source = "const A: &str = \"a\n\nb\";\n\nfn b() {\n    c!(r#\"\n\"#);\n}\n";
+        assert_eq!(text_lines(source).unwrap(), Lines::from([2, 3, 7]));
+    }
+
+    #[test]
+    fn failed_tests_are_read_from_the_output() {
+        let output = "running 3 tests\n\x20   test a::b ... FAILED\ntest c - should panic ... FAILED\ntest d ... ok\n\
+                      test result: FAILED. 1 passed; 2 failed\nmy test e ... FAILED\n";
+        assert_eq!(failed_tests(output), ["a::b", "c - should panic"]);
+        let output = "\nrunning 1 test\ntest t::x ... FAILED\n\nrunning 0 tests\n\nrunning 2 tests\ntest t::x ... FAILED\n\
+                      \nrunning 1 test\ntest src/lib.rs - x (line 1) ... FAILED\n\
+                      \x20    Running unittests src/lib.rs (/t/debug/deps/a_b-ccd5514ba7ba7e0a)\n\
+                      \x20    Running tests/it.rs (target/debug/deps/it-1c05537b81fb3909)\n\
+                      \x20    Running unittests src/lib.rs (target/debug/deps/b-b330f3dc66b5b7aa)\n   Doc-tests b\n";
+        assert_eq!(
+            failed_tests(output),
+            [
+                "a_b src/lib.rs t::x",
+                "b src/lib.rs t::x",
+                "b src/lib.rs - x (line 1)"
+            ]
+        );
+        let output = "   TRY 1 FAIL [   0.005s] (1/9) a t::flaky\n        FAIL [   0.005s] (1/9) a t::x\n\
+                      \x20   test t::x ... FAILED\n     Summary [   0.006s] 9 tests run: 4 passed, 5 failed, 0 skipped\n\
+                      \x20 FLAKY 2/3 [   0.005s] (1/9) a t::flaky\n        FAIL [   0.005s] (2/9) a::it t::x\n\
+                      \x20 TRY 3 FAIL [   0.005s] b t::x\n     SIGABRT [   0.005s] (4/9) b t::y\n\
+                      \x20    TIMEOUT [   1.005s] (5/9) b t::z\nerror: test run failed\n";
+        assert_eq!(
+            failed_tests(output),
+            ["a::it t::x", "b t::x", "b t::y", "b t::z"]
+        );
+    }
 
     #[test]
     fn production_code_after_a_test_item_stays_in_scope() {

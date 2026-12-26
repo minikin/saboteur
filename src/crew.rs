@@ -217,6 +217,8 @@ impl Crew {
         for (at, result) in finished {
             results[at] = Some(result);
         }
+        // What follows, such as the last clean run, needs clean files. After an error nothing follows.
+        let outcome = outcome.and_then(|()| self.workers.iter_mut().try_for_each(Worker::clean));
         (results, outcome)
     }
 
