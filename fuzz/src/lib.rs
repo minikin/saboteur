@@ -6,6 +6,8 @@ pub mod config;
 pub mod evidence;
 #[path = "../../src/exec.rs"]
 pub mod exec;
+#[path = "../../src/junit.rs"]
+pub mod junit;
 #[path = "../../src/lines.rs"]
 pub mod lines;
 #[path = "../../src/plan.rs"]

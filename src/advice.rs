@@ -18,13 +18,39 @@ pub struct TestFile {
 struct Piece<'a> {
     file: usize,
     text: &'a str,
-    words: BTreeSet<&'a str>,
+    words: BTreeSet<String>,
 }
 
-fn words(text: &str) -> BTreeSet<&str> {
-    text.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|word| word.len() > 2)
-        .collect()
+fn words(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for token in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if token.len() > 2 {
+            out.insert(token.to_ascii_lowercase());
+            add_subwords(token, &mut out);
+        }
+    }
+    out
+}
+
+fn add_subwords(
+    token: &str,
+    out: &mut BTreeSet<String>,
+) {
+    for part in token.split('_') {
+        let mut start = 0;
+        for (prev, pair) in part.as_bytes().windows(2).enumerate() {
+            if pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase() {
+                let boundary = prev + 1;
+                if boundary - start > 2 {
+                    out.insert(part[start..boundary].to_ascii_lowercase());
+                }
+                start = boundary;
+            }
+        }
+        if part.len() - start > 2 {
+            out.insert(part[start..].to_ascii_lowercase());
+        }
+    }
 }
 
 fn pieces(files: &[TestFile]) -> Vec<Piece<'_>> {
@@ -64,8 +90,8 @@ pub fn pick(
     }
     let changed = words(changed);
     let score = |piece: &Piece<'_>| -> f64 {
-        let shared = piece.words.intersection(&changed);
-        shared.map(|word| 1.0 / f64::from(seen_in[word])).sum()
+        let weight = |word: &String| 1.0 / f64::from(seen_in[word.as_str()]);
+        piece.words.intersection(&changed).map(weight).sum()
     };
     let mut ranked: Vec<(usize, f64)> = all.iter().map(score).enumerate().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -262,6 +288,31 @@ mod tests {
         let files = [file(&"long/".repeat(100), "check\n".into())];
         let (text, info) = pick(&files, "check", 300);
         assert!(text.is_empty() && info.left_out.len() == 1, "{text}");
+    }
+
+    #[test]
+    fn snake_case_and_camel_case_identifiers_share_their_subwords() {
+        for spelling in [
+            "shipping_fee",
+            "test_shipping_fee",
+            "shippingFee",
+            "TestShippingFee",
+            "shipping fee",
+        ] {
+            let found = words(spelling);
+            assert!(found.contains("shipping") && found.contains("fee"));
+        }
+        assert_eq!(
+            words("alpha_1"),
+            BTreeSet::from(["alpha".to_owned(), "alpha_1".to_owned()])
+        );
+        let files = [
+            file("other.js", "testCheckoutTotal()\n".into()),
+            file("shipping.go", "func TestShippingFee() {}\n".into()),
+        ];
+        let (text, info) = pick(&files, "fn shipping_fee() {}", 120);
+        assert!(text.contains("TestShippingFee") && !text.contains("testCheckoutTotal"));
+        assert_eq!(info.shown, BTreeSet::from(["shipping.go".to_owned()]));
     }
 
     proptest! {

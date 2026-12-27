@@ -4,7 +4,7 @@ ignore = ["**/tests/**", "**/tests.rs", "**/Cargo.toml", "Cargo.lock", "saboteur
 
 [generator]
 command = ["/usr/bin/env", "saboteur-claude"]
-pass_env = ["HOME", "PATH"]
+pass_env = ["HOME", "PATH", "SABOTEUR_MODEL"]
 
 [[target]]
 name = "rust"

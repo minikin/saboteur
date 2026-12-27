@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use similar::{Algorithm, DiffTag, capture_diff_slices};
+use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices};
 
 pub type Lines = BTreeSet<usize>;
 
@@ -27,37 +27,78 @@ fn is_code(line: &str) -> bool {
 
 /// New-side lines with code that were added or changed. Where code only went away, the nearest code on both sides
 /// stands in for it. Blank and hidden lines are not code.
+#[allow(dead_code)]
 pub fn touched(
     (base, base_hidden): (&str, &Lines),
     (head, head_hidden): (&str, &Lines),
 ) -> Lines {
     let ((_, old), (numbers, new)) = (visible(base, base_hidden), visible(head, head_hidden));
-    let mut lines = Lines::new();
-    for op in capture_diff_slices(Algorithm::Myers, &old, &new) {
-        if op.tag() == DiffTag::Equal {
-            continue;
-        }
-        let range = op.new_range();
-        let changed: Vec<usize> = range.clone().filter(|&index| is_code(new[index])).collect();
-        if changed.is_empty() && old[op.old_range()].iter().any(|line| is_code(line)) {
-            lines.extend(neighbours(&new, range).map(|index| numbers[index]));
-        }
-        lines.extend(changed.into_iter().map(|index| numbers[index]));
-    }
-    lines
+    let ops = capture_diff_slices(Algorithm::Myers, &old, &new);
+    touched_in_diff(&ops, &old, &numbers, &new)
 }
 
 /// The nearest code around changed blank lines. They can be part of a string. `in_text` has the lines
 /// of the base and of the head that are. Without it, nobody knows, and every blank line counts.
-pub fn near_blank_changes(
+#[cfg(test)]
+fn near_blank_changes(
     (base, base_hidden): (&str, &Lines),
     (head, head_hidden): (&str, &Lines),
     in_text: Option<&(Lines, Lines)>,
 ) -> Lines {
     let ((old_numbers, old), (numbers, new)) =
         (visible(base, base_hidden), visible(head, head_hidden));
+    let ops = capture_diff_slices(Algorithm::Myers, &old, &new);
+    near_blanks_in_diff(&ops, (&old_numbers, &old), (&numbers, &new), in_text)
+}
+
+/// Touched code lines and, when `near_blanks` holds or no code line was touched, the nearest code around changed blank
+/// lines, computed from a single diff pass.
+pub fn changed_lines(
+    (base, base_hidden): (&str, &Lines),
+    (head, head_hidden): (&str, &Lines),
+    near_blanks: bool,
+    in_text: Option<&(Lines, Lines)>,
+) -> Lines {
+    let ((old_numbers, old), (numbers, new)) =
+        (visible(base, base_hidden), visible(head, head_hidden));
+    let ops = capture_diff_slices(Algorithm::Myers, &old, &new);
+    let mut lines = touched_in_diff(&ops, &old, &numbers, &new);
+    if near_blanks || lines.is_empty() {
+        let blanks = near_blanks_in_diff(&ops, (&old_numbers, &old), (&numbers, &new), in_text);
+        lines.extend(blanks);
+    }
+    lines
+}
+
+fn touched_in_diff(
+    ops: &[DiffOp],
+    old: &[&str],
+    numbers: &[usize],
+    new: &[&str],
+) -> Lines {
     let mut lines = Lines::new();
-    for op in capture_diff_slices(Algorithm::Myers, &old, &new) {
+    for op in ops {
+        if op.tag() == DiffTag::Equal {
+            continue;
+        }
+        let range = op.new_range();
+        let changed: Vec<usize> = range.clone().filter(|&index| is_code(new[index])).collect();
+        if changed.is_empty() && old[op.old_range()].iter().any(|line| is_code(line)) {
+            lines.extend(neighbours(new, range).map(|index| numbers[index]));
+        }
+        lines.extend(changed.into_iter().map(|index| numbers[index]));
+    }
+    lines
+}
+
+fn near_blanks_in_diff(
+    ops: &[DiffOp],
+    (old_numbers, old): (&[usize], &[&str]),
+    (numbers, new): (&[usize], &[&str]),
+    in_text: Option<&(Lines, Lines)>,
+) -> Lines {
+    let mut lines = Lines::new();
+    for op in ops {
         if op.tag() == DiffTag::Equal {
             continue;
         }
@@ -75,7 +116,7 @@ pub fn near_blank_changes(
             places.push(after);
         }
         for place in places {
-            lines.extend(neighbours(&new, place).map(|index| numbers[index]));
+            lines.extend(neighbours(new, place).map(|index| numbers[index]));
         }
     }
     lines
@@ -174,6 +215,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn changed_lines_combines_touched_and_near_blank_changes() {
+        let none = Lines::new();
+        let in_text = (Lines::new(), Lines::from([2]));
+        for (base, head, near_blanks, strings) in [
+            ("a\nb\nc\n", "a\n\nb\nx\n", false, None),
+            ("a\nb\nc\n", "a\n\nb\nx\n", true, Some(&in_text)),
+            ("a\nb\n", "a\n\nb\n", false, None),
+        ] {
+            let mut wanted = super::touched((base, &none), (head, &none));
+            if near_blanks || wanted.is_empty() {
+                wanted.extend(near_blank_changes((base, &none), (head, &none), strings));
+            }
+            assert_eq!(
+                changed_lines((base, &none), (head, &none), near_blanks, strings),
+                wanted
+            );
+        }
+    }
+
     fn text() -> impl Strategy<Value = Vec<String>> {
         prop::collection::vec("[a-c]{0,2}", 0..12)
     }
@@ -193,6 +254,20 @@ mod tests {
                     prop_assert!(rest.any(|b| b == line));
                 }
             }
+        }
+
+        #[test]
+        fn single_pass_changed_lines_equals_both_passes(
+            base in text(), head in text(), near_blanks in any::<bool>(),
+        ) {
+            let none = Lines::new();
+            let (base, head) = (join(&base), join(&head));
+            let mut wanted = super::touched((&base, &none), (&head, &none));
+            if near_blanks || wanted.is_empty() {
+                wanted.extend(near_blank_changes((&base, &none), (&head, &none), None));
+            }
+            let got = changed_lines((&base, &none), (&head, &none), near_blanks, None);
+            prop_assert_eq!(got, wanted);
         }
 
         /// Accepted edits keep every line that is not allowed, in order.

@@ -192,7 +192,11 @@ impl Config {
             .first()
             .is_some_and(|program| Path::new(program).is_absolute())
         {
-            return Err("generator.command must start with an absolute path".to_owned());
+            return Err(
+                "generator.command must start with an absolute path, such as [\"/usr/bin/env\", \
+                 \"saboteur-claude\"]"
+                    .to_owned(),
+            );
         }
         if self.targets.is_empty() {
             return Err("at least one [[target]] is needed".to_owned());
@@ -393,6 +397,23 @@ evidence = { format = "exit-code", killed = [1] }
             };
             assert!(
                 message.contains(&format!("{key} has an empty command")),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relative_generator_command_shows_how_to_use_env() {
+        for bad in ["\"./gen\"", "\"saboteur-claude\""] {
+            let Err(Stop::Usage(message)) = Config::parse(&BASE.replace("\"/bin/gen\"", bad))
+            else {
+                panic!("{bad} was accepted");
+            };
+            assert!(
+                message.contains(
+                    "generator.command must start with an absolute path, such as \
+                     [\"/usr/bin/env\", \"saboteur-claude\"]"
+                ),
                 "{message}"
             );
         }

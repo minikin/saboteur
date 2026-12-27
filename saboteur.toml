@@ -13,17 +13,18 @@ total_secs = 3600
 [generator]
 # `env` finds the generator on PATH, so the file works on every machine.
 command = ["/usr/bin/env", "saboteur-claude"]
-pass_env = ["HOME", "PATH"]
+pass_env = ["HOME", "PATH", "SABOTEUR_MODEL"]
 
 [[target]]
 name = "saboteur"
 language = "rust"
 include = ["src/**/*.rs"]
-tests = ["tests/check.rs"]
-check = ["cargo", "check", "--quiet", "--locked"]
-check_rejects = 'error\[E\d+\]'
+tests = ["tests/check.rs", "tests/docs.rs"]
+env = { CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_TEST_DEBUG = "0", CARGO_ENCODED_RUSTFLAGS = "--cap-lints=warn" }
+check = ["cargo", "nextest", "run", "--locked", "--no-run"]
+check_rejects = '(?m)^(\x1b\[[0-9;]*m)*error(\[E\d+\])?[^\n]*\n[^\n]*--> [^\n]*\.rs:\d'
 test = [
-  ["cargo", "nextest", "run", "--locked", "--bins", "-E", "test(/^{module}::/)"],
+  ["cargo", "nextest", "run", "--locked", "-E", "test(/^{module}::/)"],
   ["cargo", "nextest", "run", "--locked"],
 ]
 evidence = { format = "exit-code", killed = [100], no_tests = [4] }

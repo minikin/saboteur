@@ -3,8 +3,9 @@
 use std::env::var_os;
 use std::fs::read_to_string;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
+use std::sync::LazyLock;
 
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
@@ -209,34 +210,70 @@ fn failed_in_cargo_test(output: &str) -> Vec<String> {
     failed
 }
 
+static CARGO_HOME_CONFIG: LazyLock<Option<toml::Table>> = LazyLock::new(|| {
+    let home = var_os("CARGO_HOME").map(PathBuf::from);
+    let home = home.or_else(|| Some(Path::new(&var_os("HOME")?).join(".cargo")))?;
+    read_cargo_config(&home)
+});
+
+fn read_cargo_config(cargo_dir: &Path) -> Option<toml::Table> {
+    let text = ["config.toml", "config"]
+        .iter()
+        .find_map(|name| read_to_string(cargo_dir.join(name)).ok())?;
+    text.parse().ok()
+}
+
+fn leaves_clone(path: &Path) -> bool {
+    path.is_absolute() || path.components().any(|part| part == Component::ParentDir)
+}
+
 /// Does the user send the builds of all projects to one folder? `key` is a setting in `[build]` of Cargo's config. A
-/// relative path in a variable stays inside the clone.
+/// relative path without `..` in a variable stays inside the clone.
 pub fn is_shared_by_user(key: &str) -> bool {
     let variable = key.replace('-', "_").to_uppercase();
     let mut names = vec![format!("CARGO_BUILD_{variable}")];
     if key == "target-dir" {
         names.push("CARGO_TARGET_DIR".to_owned());
     }
-    let is_absolute = |name: &String| var_os(name).is_some_and(|dir| Path::new(&dir).is_absolute());
-    let home = var_os("CARGO_HOME").map(PathBuf::from);
-    let home = home.or_else(|| Some(Path::new(&var_os("HOME")?).join(".cargo")));
-    let in_config = |home: PathBuf| {
-        let config = ["config.toml", "config"]
-            .iter()
-            .find_map(|name| read_to_string(home.join(name)).ok());
-        let config: Option<toml::Table> = config.and_then(|text| text.parse().ok());
-        config.is_some_and(|config| {
-            config
-                .get("build")
-                .is_some_and(|build| build.get(key).is_some())
-        })
-    };
-    names.iter().any(is_absolute) || home.is_some_and(in_config)
+    let env_leaves = |name: &String| var_os(name).is_some_and(|dir| leaves_clone(Path::new(&dir)));
+    let in_home = CARGO_HOME_CONFIG
+        .as_ref()
+        .and_then(|config| config.get("build"))
+        .is_some_and(|build| build.get(key).is_some());
+    names.iter().any(env_leaves) || in_home
+}
+
+fn config_leaves_clone(
+    cargo_dir: &Path,
+    key: &str,
+) -> bool {
+    let config = read_cargo_config(cargo_dir);
+    let value = config
+        .as_ref()
+        .and_then(|table| table.get("build")?.get(key)?.as_str());
+    value.is_some_and(|dir| leaves_clone(Path::new(dir)))
+}
+
+/// Does Cargo place `key` outside `clone_root`, either through user settings or through `.cargo/config[.toml]` in or
+/// above the clone?
+pub fn is_shared_in_clone(
+    clone_root: &Path,
+    key: &str,
+) -> bool {
+    let in_clone = |dir: &Path| config_leaves_clone(&dir.join(".cargo"), key);
+    is_shared_by_user(key) || clone_root.ancestors().any(in_clone)
 }
 
 /// The tokens of the code that runs outside tests. Comments, doc comments, spacing and test items are gone.
 pub fn runtime_tokens(source: &str) -> Result<String, String> {
-    let excluded = test_lines(source)?;
+    runtime_tokens_without(source, &test_lines(source)?)
+}
+
+/// The tokens of `source` without comments, doc comments, spacing or `excluded` lines.
+pub fn runtime_tokens_without(
+    source: &str,
+    excluded: &Lines,
+) -> Result<String, String> {
     let kept: String = split(source)
         .iter()
         .enumerate()
@@ -298,6 +335,7 @@ fn doc_attribute(tokens: &[TokenTree]) -> Option<usize> {
         .then_some(at + 1)
 }
 
+#[derive(Clone)]
 pub struct CargoFacts {
     /// The package as Cargo's `-p` takes it. It holds the path, because a dependency can have the same name.
     pub package: String,
@@ -573,5 +611,40 @@ mod tests {
             format!("file://{}/{encoded}#my-pkg_2", real.display())
         );
         assert!(package_spec(&real.join("gone"), "pkg").is_err());
+    }
+
+    #[test]
+    fn only_build_paths_that_leave_the_clone_count_as_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        let clone = parent.join("clone");
+        std::fs::create_dir_all(clone.join(".cargo")).unwrap();
+        for (value, shared) in [
+            ("out", false),
+            ("./target/inner", false),
+            ("../shared", true),
+            ("sub/../../shared", true),
+            ("/tmp/shared", true),
+        ] {
+            let text = format!("[build]\ntarget-dir = \"{value}\"\ncustom = \"{value}\"\n");
+            std::fs::write(clone.join(".cargo/config.toml"), text).unwrap();
+            assert_eq!(
+                config_leaves_clone(&clone.join(".cargo"), "target-dir"),
+                shared
+            );
+            assert_eq!(is_shared_in_clone(&clone, "custom"), shared);
+            assert_eq!(
+                is_shared_in_clone(&clone, "target-dir"),
+                shared || is_shared_by_user("target-dir")
+            );
+        }
+        std::fs::remove_file(clone.join(".cargo/config.toml")).unwrap();
+        std::fs::create_dir_all(parent.join(".cargo")).unwrap();
+        std::fs::write(
+            parent.join(".cargo/config"),
+            "[build]\ncustom = \"../outside\"\n",
+        )
+        .unwrap();
+        assert!(is_shared_in_clone(&clone, "custom"));
     }
 }

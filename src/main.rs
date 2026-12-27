@@ -38,7 +38,7 @@ use crate::verdict::Verdict;
 
 const GUIDE: &str = include_str!("../docs/agent-guide.md");
 
-/// Exit codes: 0 pass, not applicable, ready or finished advice. 1 survivors. 2 bad arguments or config. 3 out of time. 4 blocked.
+// Exit codes: 0 pass, not applicable, ready or finished advice. 1 survivors. 2 bad arguments or config. 3 out of time. 4 blocked.
 #[derive(Parser)]
 #[command(version, about, long_about = None, after_help = "Exit codes: 0 pass, not applicable, ready or finished advice. 1 survivors. \
     2 bad arguments or config, no report. 3 out of time. 4 blocked.")]
@@ -86,6 +86,7 @@ struct Common {
     /// Where to write the JSON report
     #[arg(long)]
     out: PathBuf,
+    /// Path to the git repository to test
     #[arg(long, default_value = ".")]
     repo: PathBuf,
     /// Use this config instead of the one committed at base
@@ -154,6 +155,14 @@ fn is_same(
     full(one) == full(other)
 }
 
+fn is_same_repo_file(
+    repo_root: &Path,
+    rel_path: &str,
+    config: &Path,
+) -> bool {
+    repo_root.join(rel_path) == config
+}
+
 /// The real path, also of a file that does not exist yet.
 fn full(path: &Path) -> PathBuf {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
@@ -196,14 +205,16 @@ fn run(
     let mut uncommitted = repo.uncommitted(&head);
     if let Some(config) = &common.config {
         // This one is used as it is.
+        let repo_root = full(&common.repo);
         let config = full(config);
-        uncommitted.retain(|path| !config.ends_with(path));
+        uncommitted.retain(|path| !is_same_repo_file(&repo_root, path, &config));
     }
     if !uncommitted.is_empty() {
         let files = summary::list(uncommitted.iter().map(String::as_str));
         eprintln!("warning: uncommitted changes are not tested: {files}");
     }
-    let (config, config_info) = read_config(&repo, &base, common.config.as_deref())?;
+    let (config, config_info) =
+        read_config(&repo, &common.repo, &base, &head, common.config.as_deref())?;
     let cache = common.cache_dir.map_or_else(default_cache, Ok)?;
     let inputs = Inputs {
         config: Arc::new(config),
@@ -304,7 +315,9 @@ fn command_again(
 
 fn read_config(
     repo: &Repo,
+    repo_dir: &Path,
     base: &str,
+    head: &str,
     path: Option<&Path>,
 ) -> Result<(Config, ConfigInfo)> {
     let (source, bytes) = if let Some(path) = path {
@@ -313,8 +326,8 @@ fn read_config(
         ("file", read)
     } else {
         let committed = repo.file_at(base, FILE_NAME);
-        let missing = || Stop::Usage(format!("{FILE_NAME} is not in {base}, pass --config"));
-        ("base", committed.ok_or_else(missing)?)
+        let bytes = committed.ok_or_else(|| missing_config(repo, repo_dir, base, head))?;
+        ("base", bytes)
     };
     let info = ConfigInfo {
         source: source.to_owned(),
@@ -323,6 +336,25 @@ fn read_config(
     let text =
         String::from_utf8(bytes).map_err(|_| Stop::Usage("the config is not UTF-8".to_owned()))?;
     Ok((Config::parse(&text)?, info))
+}
+
+fn missing_config(
+    repo: &Repo,
+    repo_dir: &Path,
+    base: &str,
+    head: &str,
+) -> Stop {
+    let exists_now = repo.file_at(head, FILE_NAME).is_some() || repo_dir.join(FILE_NAME).is_file();
+    let message = if exists_now {
+        format!(
+            "{FILE_NAME} is not in base commit {base:.12} (saboteur reads the config from base so \
+             a change cannot weaken its own rules); pass --config {FILE_NAME} until it is on your \
+             main branch"
+        )
+    } else {
+        format!("{FILE_NAME} is not in {base}, pass --config")
+    };
+    Stop::Usage(message)
 }
 
 fn default_cache() -> Result<PathBuf> {
@@ -335,4 +367,96 @@ fn default_cache() -> Result<PathBuf> {
         .or_else(|| set("HOME").map(|home| home.join(".cache")))
         .map(|dir| dir.join("saboteur"))
         .ok_or_else(|| Stop::Usage("no HOME or XDG_CACHE_HOME, pass --cache-dir".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_config_inside_the_repository_matches_its_relative_path() {
+        let repo = Path::new("/work/repo");
+        assert!(is_same_repo_file(
+            repo,
+            "saboteur.toml",
+            Path::new("/work/repo/saboteur.toml")
+        ));
+        assert!(is_same_repo_file(
+            repo,
+            "sub/custom.toml",
+            Path::new("/work/repo/sub/custom.toml")
+        ));
+        assert!(!is_same_repo_file(
+            repo,
+            "saboteur.toml",
+            Path::new("/tmp/other/saboteur.toml")
+        ));
+        assert!(!is_same_repo_file(
+            repo,
+            "other.toml",
+            Path::new("/work/repo/saboteur.toml")
+        ));
+    }
+
+    #[test]
+    fn missing_base_config_explains_when_a_new_config_already_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.path().join("a.txt"), "1\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        std::fs::write(dir.path().join("a.txt"), "2\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-qm", "head"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let repo = Repo::open(dir.path(), Interrupt::default()).unwrap();
+
+        let Err(Stop::Usage(absent)) = read_config(&repo, dir.path(), &base, &head, None) else {
+            panic!("expected missing config error");
+        };
+        assert_eq!(
+            absent,
+            format!("{FILE_NAME} is not in {base}, pass --config")
+        );
+
+        let expected = format!(
+            "{FILE_NAME} is not in base commit {base:.12} (saboteur reads the config from base so \
+             a change cannot weaken its own rules); pass --config {FILE_NAME} until it is on your \
+             main branch"
+        );
+        std::fs::write(dir.path().join(FILE_NAME), "schema = 1\n").unwrap();
+        let Err(Stop::Usage(on_disk)) = read_config(&repo, dir.path(), &base, &head, None) else {
+            panic!("expected uncommitted config hint");
+        };
+        assert_eq!(on_disk, expected);
+
+        git(&["add", FILE_NAME]);
+        git(&["commit", "-qm", "add config"]);
+        let head_with_config = git(&["rev-parse", "HEAD"]);
+        std::fs::remove_file(dir.path().join(FILE_NAME)).unwrap();
+        let Err(Stop::Usage(at_head)) =
+            read_config(&repo, dir.path(), &base, &head_with_config, None)
+        else {
+            panic!("expected head config hint");
+        };
+        assert_eq!(at_head, expected);
+    }
 }

@@ -7,13 +7,14 @@ ignore = [
 
 [generator]
 command = ["/usr/bin/env", "saboteur-claude"]
-pass_env = ["HOME", "PATH"]
+pass_env = ["HOME", "PATH", "SABOTEUR_MODEL"]
 
 [[target]]
 name = "python"
 include = ["**/*.py"]
 # Only for `saboteur advise`.
 tests = ["**/tests/**/*.py", "**/test_*.py", "**/*_test.py", "**/tests.py", "**/conftest.py"]
+# Use PYTHONPATH = "src" for a src/ layout, and add "--no-cov" to `test` if pytest enforces a coverage limit.
 env = { PYTHONDONTWRITEBYTECODE = "1", PYTHONPATH = "." }
 check = ["python3", "-c", "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')", "{file}"]
 check_rejects = "SyntaxError|IndentationError"

@@ -14,7 +14,10 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Its rules apply to you. The two t
 | `src/generator.rs` | Calls to the LLM command |
 | `src/advice.rs` | Which test code `advise` shows |
 | `src/plan.rs` | The prompt, and the saved mutants |
-| `src/verdict.rs`, `src/evidence.rs` | What counts as a kill and as a pass |
+| `src/lines.rs` | Changed lines between base and head, numbered from 1 |
+| `src/verdict.rs`, `src/evidence.rs`, `src/junit.rs` | What counts as a kill and as a pass, and failed test names from JUnit XML |
+| `src/report.rs`, `src/summary.rs` | The JSON report, dismissals, and what is printed on stdout |
+| `src/progress.rs`, `src/stop.rs` | Progress lines on stderr, and why a run ended without a verdict |
 | `src/config.rs` | `saboteur.toml` |
 | `src/rust_lang.rs` | The one built-in language |
 | `src/repo.rs`, `src/exec.rs` | Git, the private clone, child processes |

@@ -245,3 +245,17 @@ fn the_example_in_the_guide_prints_what_the_guide_says() {
     );
     assert!(out.status.success());
 }
+
+#[test]
+fn benchmark_tables_match_the_recorded_results() {
+    let out = Command::new("python3")
+        .arg(root().join("scripts/bench/table.py"))
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

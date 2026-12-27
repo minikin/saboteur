@@ -1,9 +1,10 @@
 //! Git access. The caller's repository is only read. All work happens in a private clone that borrows its objects.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
-use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -71,13 +72,14 @@ fn git(
     args: &[&str],
     interrupt: &Interrupt,
 ) -> Result<Vec<u8>> {
-    git_with(dir, args, &[], interrupt)
+    git_with(dir, args, &[], None, interrupt)
 }
 
 fn git_with(
     dir: &Path,
     args: &[&str],
     env: &[(String, OsString)],
+    stdin: Option<&[u8]>,
     interrupt: &Interrupt,
 ) -> Result<Vec<u8>> {
     let command: Vec<String> = [
@@ -98,7 +100,7 @@ fn git_with(
         cwd: dir,
         only_env: None,
         env,
-        stdin: None,
+        stdin,
         limit: GIT_LIMIT,
     };
     let mut out = exec::run(&spec, Stage::Diff, interrupt)?;
@@ -419,6 +421,36 @@ impl Repo {
         self.git(&["cat-file", "blob", id])
     }
 
+    pub fn blobs(
+        &self,
+        ids: &[&str],
+    ) -> Result<BTreeMap<String, Vec<u8>>> {
+        let wanted: BTreeSet<&str> = ids
+            .iter()
+            .copied()
+            .filter(|id| !id.is_empty() && !id.bytes().all(|b| b == b'0'))
+            .collect();
+        if wanted.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        if wanted
+            .iter()
+            .any(|id| id.bytes().any(|b| matches!(b, b'\n' | b'\r' | b' ')))
+        {
+            return Err(Failure::new(Stage::Diff, "cannot read git blobs").into());
+        }
+        let input: String = wanted.iter().map(|id| format!("{id}\n")).collect();
+        let args = ["cat-file", "--batch"];
+        let raw = git_with(
+            &self.dir,
+            &args,
+            &[],
+            Some(input.as_bytes()),
+            &self.interrupt,
+        )?;
+        parse_batch_blobs(&raw, wanted.len())
+    }
+
     pub fn file_at(
         &self,
         commit: &str,
@@ -465,6 +497,7 @@ impl Repo {
             root: place("clone"),
             state: place("setup"),
             build: place("build"),
+            dirty: AtomicBool::new(true),
         };
         let io = |e| internal("cache folder", e);
         if self.check_out(&workspace, &home.objects, head).is_err() {
@@ -535,6 +568,34 @@ impl Repo {
     }
 }
 
+fn parse_batch_blobs(
+    mut rest: &[u8],
+    expected: usize,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let broken = || Failure::new(Stage::Diff, "cannot read git blobs");
+    let mut blobs = BTreeMap::new();
+    while !rest.is_empty() {
+        let newline = rest.iter().position(|&b| b == b'\n').ok_or_else(broken)?;
+        let header = std::str::from_utf8(&rest[..newline]).map_err(|_| broken())?;
+        let parts: Vec<&str> = header.split(' ').collect();
+        let [oid, "blob", size] = parts[..] else {
+            return Err(broken().into());
+        };
+        let size: usize = size.parse().map_err(|_| broken())?;
+        let start = newline + 1;
+        let end = start.checked_add(size).ok_or_else(broken)?;
+        if rest.get(end) != Some(&b'\n') {
+            return Err(broken().into());
+        }
+        blobs.insert(oid.to_owned(), rest[start..end].to_vec());
+        rest = &rest[end + 1..];
+    }
+    if blobs.len() != expected {
+        return Err(broken().into());
+    }
+    Ok(blobs)
+}
+
 pub struct Home {
     dir: PathBuf,
     objects: PathBuf,
@@ -547,15 +608,29 @@ pub struct Workspace {
     pub state: PathBuf,
     /// Outside the clone, so `git clean` leaves it alone.
     pub build: PathBuf,
+    dirty: AtomicBool,
 }
 
+const SETUP_EXCLUDE: &[u8] = b"# saboteur setup\n";
+const INLINE_SETUP_EXCLUDE: &[u8] = b"\n# saboteur setup\n";
+
 impl Workspace {
+    pub fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
     /// Remember the files as they are after the setup. The list is our own, because a test may use the one of the clone.
     pub fn keep(
         &self,
         interrupt: &Interrupt,
     ) -> Result<()> {
         let io = |e| internal("private clone", e);
+        let info = self.root.join(".git/info");
+        fs::create_dir_all(&info).map_err(io)?;
+        let exclude = info.join("exclude");
+        let existing = fs::read(&exclude).unwrap_or_default();
+        let user_exclude = strip_setup_exclude(&existing);
+        fs::write(&exclude, user_exclude).map_err(io)?;
         // New files of the setup stay like ignored ones, also in the next run, which may skip the setup.
         let others = [
             "ls-files",
@@ -565,26 +640,16 @@ impl Workspace {
             "--directory",
         ];
         let others = git(&self.root, &others, interrupt)?;
-        let info = self.root.join(".git/info");
-        fs::create_dir_all(&info).map_err(io)?;
-        let mut exclude = File::options()
-            .create(true)
-            .append(true)
-            .open(info.join("exclude"))
-            .map_err(io)?;
-        for path in others
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-        {
-            exclude.write_all(&ignore_rule(path)).map_err(io)?;
-        }
+        fs::write(&exclude, update_exclude(user_exclude, &others)).map_err(io)?;
         let own = self.root.join(".git/index");
         fs::copy(&own, self.index()).map_err(io)?;
         // Git reads a file again when it is as new as the list. With a later time it would miss a change made just now.
         let time = fs::metadata(&own).and_then(|index| index.modified());
         let copy = File::options().write(true).open(self.index());
         copy.and_then(|copy| copy.set_modified(time?)).map_err(io)?;
-        self.git(&["add", "--update", "."], interrupt)
+        self.git(&["add", "--update", "."], interrupt)?;
+        self.dirty.store(false, Ordering::Relaxed);
+        Ok(())
     }
 
     /// The next `restore` brings back this file as it is now.
@@ -601,6 +666,9 @@ impl Workspace {
         &self,
         interrupt: &Interrupt,
     ) -> Result<()> {
+        if !self.dirty.swap(false, Ordering::Relaxed) {
+            return Ok(());
+        }
         // Files with the right text keep their time, or the build tool would build them again.
         self.git(&["add", "--refresh", "."], interrupt)?;
         self.git(
@@ -620,8 +688,36 @@ impl Workspace {
         interrupt: &Interrupt,
     ) -> Result<()> {
         let index = [("GIT_INDEX_FILE".to_owned(), self.index().into())];
-        git_with(&self.root, args, &index, interrupt).map(drop)
+        git_with(&self.root, args, &index, None, interrupt).map(drop)
     }
+}
+
+fn strip_setup_exclude(existing: &[u8]) -> &[u8] {
+    if existing.starts_with(SETUP_EXCLUDE) {
+        return b"";
+    }
+    let marker = existing
+        .windows(INLINE_SETUP_EXCLUDE.len())
+        .position(|window| window == INLINE_SETUP_EXCLUDE);
+    marker.map_or(existing, |pos| &existing[..=pos])
+}
+
+fn update_exclude(
+    existing: &[u8],
+    others: &[u8],
+) -> Vec<u8> {
+    let mut out = strip_setup_exclude(existing).to_vec();
+    if !out.is_empty() && !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    out.extend_from_slice(SETUP_EXCLUDE);
+    for path in others
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+    {
+        out.extend_from_slice(&ignore_rule(path));
+    }
+    out
 }
 
 /// A line of a `.gitignore` file that means this path and nothing else.
@@ -645,6 +741,97 @@ mod tests {
     fn an_ignore_rule_names_one_path() {
         assert_eq!(ignore_rule(b"a/b"), b"/a/b\n");
         assert_eq!(ignore_rule(b"!a [*?\\"), b"/!a\\ \\[\\*\\?\\\\\n");
+    }
+
+    #[test]
+    fn repeated_exclude_updates_replace_only_the_managed_section() {
+        let first = update_exclude(b"# user note\n*.tmp", b"dist\0vendor/\0");
+        assert_eq!(
+            first,
+            b"# user note\n*.tmp\n# saboteur setup\n/dist\n/vendor/\n"
+        );
+        let second = update_exclude(&first, b"vendor/\0out\0");
+        assert_eq!(
+            second,
+            b"# user note\n*.tmp\n# saboteur setup\n/vendor/\n/out\n"
+        );
+        let cleared = update_exclude(&second, b"");
+        assert_eq!(cleared, b"# user note\n*.tmp\n# saboteur setup\n");
+
+        let from_empty = update_exclude(b"", b"a\0");
+        assert_eq!(from_empty, b"# saboteur setup\n/a\n");
+        let replaced = update_exclude(&from_empty, b"b\0");
+        assert_eq!(replaced, b"# saboteur setup\n/b\n");
+    }
+
+    #[test]
+    fn batch_blob_records_are_parsed_and_checked() {
+        let raw = b"aa blob 5\nhi\n!\0\nbb blob 0\n\n";
+        let blobs = parse_batch_blobs(raw, 2).unwrap();
+        assert_eq!(blobs["aa"], b"hi\n!\0");
+        assert_eq!(blobs["bb"], b"");
+        for bad in [
+            &b"aa missing\n"[..],
+            b"aa tree 0\n\n",
+            b"aa blob 3\nhi\n",
+            b"aa blob 2\nhi",
+        ] {
+            assert!(parse_batch_blobs(bad, 1).is_err());
+        }
+        assert!(parse_batch_blobs(b"", 1).is_err());
+    }
+
+    #[test]
+    fn blobs_and_workspace_dirty_tracking_work_in_a_clone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo_dir, cache_dir) = (dir.path().join("repo"), dir.path().join("cache"));
+        fs::create_dir_all(&repo_dir).unwrap();
+        let interrupt = Interrupt::default();
+        let run_git = |args: &[&str]| git(&repo_dir, args, &interrupt).unwrap();
+        run_git(&["init", "-q", "-b", "main"]);
+        fs::write(repo_dir.join("a.txt"), "one\n").unwrap();
+        fs::write(repo_dir.join("b.txt"), "two\n").unwrap();
+        run_git(&["add", "-A"]);
+        run_git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e",
+            "commit",
+            "-qm",
+            "init",
+        ]);
+
+        let repo = Repo::open(&repo_dir, interrupt.clone()).unwrap();
+        let head = repo.commit("HEAD").unwrap();
+        let id_a = line(&run_git(&["rev-parse", "HEAD:a.txt"]));
+        let id_b = line(&run_git(&["rev-parse", "HEAD:b.txt"]));
+        let zero = "0".repeat(id_a.len());
+        assert!(repo.blobs(&["", &zero]).unwrap().is_empty());
+        let fetched = repo.blobs(&[&id_a, &id_b, &id_a, &zero]).unwrap();
+        assert_eq!(fetched.len(), 2);
+        assert_eq!(fetched[&id_a], repo.blob(&id_a).unwrap());
+        assert_eq!(fetched[&id_b], b"two\n");
+        assert!(repo.blobs(&["deadbeef"]).is_err());
+
+        let home = repo.home(&cache_dir, Duration::from_secs(5)).unwrap();
+        let ws = repo.workspace(&home, &head, 0).unwrap();
+        let exclude_file = ws.root.join(".git/info/exclude");
+        fs::write(&exclude_file, "# keep me\n").unwrap();
+        fs::write(ws.root.join("setup_out"), "built").unwrap();
+        ws.keep(&interrupt).unwrap();
+        ws.keep(&interrupt).unwrap();
+        let exclude = fs::read_to_string(&exclude_file).unwrap();
+        assert_eq!(exclude, "# keep me\n# saboteur setup\n/setup_out\n");
+
+        let read = |name: &str| fs::read_to_string(ws.root.join(name)).unwrap();
+        fs::write(ws.root.join("a.txt"), "changed\n").unwrap();
+        ws.restore(&interrupt).unwrap();
+        assert_eq!(read("a.txt"), "changed\n");
+        ws.mark_dirty();
+        ws.restore(&interrupt).unwrap();
+        assert_eq!(read("a.txt"), "one\n");
+        assert_eq!(read("setup_out"), "built");
     }
 
     #[test]

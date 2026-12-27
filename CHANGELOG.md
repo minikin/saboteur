@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `{dir}` and `{stem}` placeholders in `check`, `test` and `normalize` commands, used by `examples/go.toml` for package-first `go test ./{dir}` runs.
+- OpenAI-compatible `curl` + `jq` HTTP API generator example in `docs/generators.md`.
+- Per-change mutant counts, noise breakdown and unique LLM-found gaps in the `cargo-mutants` benchmark tables.
+
+### Changed
+
+- Post-run clean confirmation now re-runs only the test commands that caught a mutant instead of every baseline test command.
+- Retries test open survivors from the plan file before other mutants, and cached plan mutants begin testing while new LLM calls for other files are still running.
+- `saboteur.toml` and `examples/*.toml` pass `SABOTEUR_MODEL` to the generator; `examples/typescript.toml` invokes `./node_modules/.bin/*` directly and passes `--passWithNoTests` to `vitest related`.
+- GitHub releases use the version's `CHANGELOG.md` section instead of auto-generated commit notes, and pull-request CI runs cancel superseded workflows.
+
+### Fixed
+
+- Re-measured all ten `cargo-mutants` benchmark changes (59% less wall time, 51% with a 60 s LLM wait) and updated the `bat 6822c4b` and wait-time notes in `README.md`, `docs/comparison.md`, and the hero images.
+
 ## [0.1.0] - 2026-12-26
 
 First version: `saboteur baseline` and `saboteur check`, with example configs for Rust, TypeScript, Python and Go.
@@ -36,3 +53,6 @@ Saboteur and cargo-crap are required checks on its own pull requests.
 - With `language = "rust"`, saboteur uses its own build folder when your Cargo settings send all builds to one folder. A build from your editor cannot replace a mutant.
 - The Rust example sets `--cap-lints=warn`, so a denied warning does not reject a mutant. This replaces the `rustflags` of your Cargo config.
 - The Rust example builds each mutant once, for the check and for both test commands.
+
+[Unreleased]: https://github.com/minikin/saboteur/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/minikin/saboteur/releases/tag/v0.1.0

@@ -4,7 +4,7 @@ ignore = ["**/*_test.go", "go.mod", "go.sum", "saboteur.toml", ".gitignore", "**
 
 [generator]
 command = ["/usr/bin/env", "saboteur-claude"]
-pass_env = ["HOME", "PATH"]
+pass_env = ["HOME", "PATH", "SABOTEUR_MODEL"]
 
 [[target]]
 name = "go"
@@ -15,5 +15,8 @@ tests = ["**/*_test.go"]
 check = ["sh", "-c", "go build ./... && go test -vet=off -run '^$' ./..."]
 check_rejects = '\.go:\d+'
 normalize = ["gofmt", "-s"]
-test = [["go", "test", "-vet=off", "./..."]]
+test = [
+  ["go", "test", "-vet=off", "./{dir}"],
+  ["go", "test", "-vet=off", "./..."],
+]
 evidence = { format = "exit-code", killed = [1] }
