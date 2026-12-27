@@ -414,13 +414,6 @@ impl Repo {
             .collect())
     }
 
-    pub fn blob(
-        &self,
-        id: &str,
-    ) -> Result<Vec<u8>> {
-        self.git(&["cat-file", "blob", id])
-    }
-
     pub fn blobs(
         &self,
         ids: &[&str],
@@ -762,6 +755,13 @@ mod tests {
         assert_eq!(from_empty, b"# saboteur setup\n/a\n");
         let replaced = update_exclude(&from_empty, b"b\0");
         assert_eq!(replaced, b"# saboteur setup\n/b\n");
+
+        let with_blank = b"# user note\n\n# saboteur setup\n/dist\n";
+        assert_eq!(strip_setup_exclude(with_blank), b"# user note\n\n");
+        assert_eq!(
+            update_exclude(with_blank, b"out\0"),
+            b"# user note\n\n# saboteur setup\n/out\n"
+        );
     }
 
     #[test]
@@ -810,7 +810,7 @@ mod tests {
         assert!(repo.blobs(&["", &zero]).unwrap().is_empty());
         let fetched = repo.blobs(&[&id_a, &id_b, &id_a, &zero]).unwrap();
         assert_eq!(fetched.len(), 2);
-        assert_eq!(fetched[&id_a], repo.blob(&id_a).unwrap());
+        assert_eq!(fetched[&id_a], b"one\n");
         assert_eq!(fetched[&id_b], b"two\n");
         assert!(repo.blobs(&["deadbeef"]).is_err());
 
@@ -832,6 +832,9 @@ mod tests {
         ws.restore(&interrupt).unwrap();
         assert_eq!(read("a.txt"), "one\n");
         assert_eq!(read("setup_out"), "built");
+        fs::write(ws.root.join("a.txt"), "changed again\n").unwrap();
+        ws.restore(&interrupt).unwrap();
+        assert_eq!(read("a.txt"), "changed again\n");
     }
 
     #[test]
