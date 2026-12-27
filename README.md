@@ -4,7 +4,7 @@ Mutation testing for any language. An LLM plants small bugs in the code you just
 
 **One config file sets it up:** it names your test commands and your LLM. There are ready configs for [Python, TypeScript, Go and Rust](examples).
 
-**Fast enough for every task, in half the time of cargo-mutants:** 13 minutes in place of 26 across ten real changes in six public Rust projects, with 82% fewer mutant builds and 86% less noise to inspect. With a 60-second wait for the LLM on every change, it still takes 36% less time. [See the benchmark](#compared-with-cargo-mutants).
+**Fast enough for every task, in less than half the time of cargo-mutants:** 16 minutes in place of 40 across ten real changes in six public Rust projects (**59% less time**), with 82% fewer mutant builds and 86% less noise to inspect. With a 60-second wait for the LLM on every change, it still takes **51% less time**. [See the benchmark](#compared-with-cargo-mutants).
 
 <p align="center">
   <a href="https://crates.io/crates/saboteur"><img src="https://raw.githubusercontent.com/minikin/saboteur/badges/crates.svg" alt="crates.io version"></a>
@@ -17,7 +17,7 @@ Mutation testing for any language. An LLM plants small bugs in the code you just
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/hero-dark.webp">
-    <img src="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/hero-light.webp" alt="saboteur took 50% less time than cargo-mutants on ten changes in six Rust projects: 13 minutes in place of 26, without the wait for the LLM. Below, saboteur on a small Python shop whose tests cover every line and branch. In the first terminal, 4 of 5 bugs survive the tests. Beside it, the changed function with one of these bugs: an order of exactly 5000 cents is charged shipping. In the second terminal, after four more tests, the same 5 bugs are caught and the verdict is PASS">
+    <img src="https://raw.githubusercontent.com/minikin/saboteur/main/.github/assets/hero-light.webp" alt="saboteur took 59% less time than cargo-mutants on ten changes in six Rust projects: 16 minutes in place of 40, without the wait for the LLM. Below, saboteur on a small Python shop whose tests cover every line and branch. In the first terminal, 4 of 5 bugs survive the tests. Beside it, the changed function with one of these bugs: an order of exactly 5000 cents is charged shipping. In the second terminal, after four more tests, the same 5 bugs are caught and the verdict is PASS">
   </picture>
 </p>
 
@@ -176,7 +176,7 @@ Why cargo-mutants? Most projects of saboteur's author are in Rust, and [cargo-mu
 
 | All ten changes together | cargo-mutants | saboteur | With saboteur |
 | --- | ---: | ---: | ---: |
-| Wall time (10 real PRs, cold build) | 26 min | 13 min | **50% less time** |
+| Wall time (10 real PRs, cold build) | 40 min | 16 min | **59% less time** |
 | Mutants built and tested | 276 | 49 | **82% fewer builds** |
 | Survivors you have to inspect | 48 | 20 | **58% fewer to read** |
 | Noise (harmless or duplicate survivors) | 28 | 4 | **86% less noise** |
@@ -188,7 +188,7 @@ A survivor is a bug that no test caught, and each one costs your attention. **No
 
 The two tools also find mostly different gaps. Across all three saboteur runs and cargo-mutants there were 37 distinct missing tests: saboteur found 24, cargo-mutants found 20, and only 7 were found by both — **17 missing tests were found only by saboteur** (10.3 in an average single run).
 
-Wall times are for a replay with a committed plan, which makes no LLM call. On a first run, the LLM generates mutants in parallel while the clean code builds and passes its tests: even adding a 60-second LLM wait on every change, saboteur took 17 min (36% less than cargo-mutants).
+Wall times are for a replay with a committed plan, which makes no LLM call. On a first run, the LLM generates mutants in parallel while the clean code builds and passes its tests: even adding a 60-second LLM wait on every change, saboteur took 19 min (51% less than cargo-mutants).
 
 Per-change breakdown, most time saved first:
 
@@ -196,21 +196,21 @@ Per-change breakdown, most time saved first:
 
 | Change | cargo-mutants | saboteur | Time saved | Mutants | Gaps: saboteur / rules |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 401 s | 122 s | 69% | 32 → 5 | 1.7 / 3 |
-| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 185 s | 64 s | 65% | 37 → 5 | 0 / 0 |
-| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 166 s | 58 s | 65% | 34 → 5 | 2 / 4 |
-| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 187 s | 80 s | 57% | 35 → 5 | 0 / 1 |
-| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 155 s | 78 s | 50% | 35 → 5 | 0 / 1 |
-| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 95 s | 49 s | 49% | 22 → 4 | 0.3 / 1 |
-| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 38 s | 23 s | 41% | 33 → 5 | 2.7 / 6 |
-| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 134 s | 94 s | 30% | 22 → 5 | 2 / 2 |
-| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 98 s | 85 s | 13% | 14 → 5 | 4.3 / 1 |
-| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 110 s | 128 s | -17% | 12 → 5 | 3 / 1 |
-| **All ten** | **1569 s** | **782 s** | **50%** | **276 → 49** | **16 / 20** |
+| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 534 s | 112 s | 79% | 35 → 5 | 0 / 1 |
+| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 550 s | 156 s | 72% | 32 → 5 | 1.7 / 3 |
+| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 209 s | 65 s | 69% | 34 → 5 | 2 / 4 |
+| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 239 s | 78 s | 67% | 37 → 5 | 0 / 0 |
+| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 139 s | 66 s | 52% | 22 → 4 | 0.3 / 1 |
+| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 199 s | 96 s | 52% | 35 → 5 | 0 / 1 |
+| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 60 s | 31 s | 48% | 33 → 5 | 2.7 / 6 |
+| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 171 s | 111 s | 35% | 22 → 5 | 2 / 2 |
+| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 140 s | 96 s | 31% | 14 → 5 | 4.3 / 1 |
+| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 145 s | 169 s | -17% | 12 → 5 | 3 / 1 |
+| **All ten** | **2386 s** | **980 s** | **59%** | **276 → 49** | **16 / 20** |
 
 <!-- /bench:time -->
 
-Why was `bat 6822c4b` 18 seconds slower? For an apples-to-apples test, the benchmark ran `cargo test --workspace` without a module-first filter. Killed mutants stopped at the first failing unit-test binary in under a second, while every surviving mutant had to run `bat`'s full ~20-second integration and doctest suite (`4 survivors = 144 s`, `3 survivors = 123 s`, `2 survivors = 118 s`). Saboteur ran slower there because 3 of its 5 mutants survived — uncovering **3 real missing tests** against **1** for cargo-mutants. With [`examples/rust.toml`](examples/rust.toml) (warm cache + module-first `cargo nextest`), local reruns take seconds.
+Why was `bat 6822c4b` 24 seconds slower? For an apples-to-apples test, the benchmark ran `cargo test --workspace` without a module-first filter. Killed mutants stopped at the first failing unit-test binary in under a second, while every surviving mutant had to run `bat`'s full integration and doctest suite (`4 survivors = 186 s`, `3 survivors = 167 s`, `2 survivors = 155 s`). Saboteur ran slower there because 3 of its 5 mutants survived — uncovering **3 real missing tests** against **1** for cargo-mutants. With [`examples/rust.toml`](examples/rust.toml) (warm cache + module-first `cargo nextest`), local reruns take seconds.
 
 Classic mutation testing changes code by fixed rules (`<` becomes `<=`, or a function returns a default value), trying every place where a rule fits (28 per change on average). Saboteur asks an LLM for up to five targeted bugs in the diff. Here is one survivor from each on [the same change in zoxide](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c), where no test noticed either:
 

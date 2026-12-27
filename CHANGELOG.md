@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `bat 6822c4b` timing explanation and `792 s` vs `782 s` comparison note in `README.md` and `docs/comparison.md`.
+- Re-measured all ten `cargo-mutants` benchmark changes (59% less wall time, 51% with a 60 s LLM wait) and updated the `bat 6822c4b` and wait-time notes in `README.md`, `docs/comparison.md`, and the hero images.
 
 ## [0.1.0] - 2026-12-26
 

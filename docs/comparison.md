@@ -4,13 +4,13 @@
 
 Why cargo-mutants? Most projects of the author are in Rust, and cargo-mutants works only with Rust. Saboteur works with any language, but its speed was measured only on Rust.
 
-**Saboteur needed half the time: 13 minutes in place of 26 for all ten changes.** It built and tested 82% fewer mutants, left 58% fewer survivors to inspect, and cut harmless or duplicate survivor noise by 86%. In a single run cargo-mutants found 20 missing tests against 16 for saboteur, while **10.3** of saboteur's 16 on average were gaps that cargo-mutants' rules missed completely:
+**Saboteur needed less than half the time: 16 minutes in place of 40 for all ten changes (59% less time).** It built and tested 82% fewer mutants, left 58% fewer survivors to inspect, and cut harmless or duplicate survivor noise by 86%. In a single run cargo-mutants found 20 missing tests against 16 for saboteur, while **10.3** of saboteur's 16 on average were gaps that cargo-mutants' rules missed completely:
 
 <!-- bench:overview -->
 
 | All ten changes together | cargo-mutants | saboteur | With saboteur |
 | --- | ---: | ---: | ---: |
-| Wall time (10 real PRs, cold build) | 26 min | 13 min | **50% less time** |
+| Wall time (10 real PRs, cold build) | 40 min | 16 min | **59% less time** |
 | Mutants built and tested | 276 | 49 | **82% fewer builds** |
 | Survivors you have to inspect | 48 | 20 | **58% fewer to read** |
 | Noise (harmless or duplicate survivors) | 28 | 4 | **86% less noise** |
@@ -28,23 +28,23 @@ How long each tool took to test the change, from an empty build folder to the re
 
 | Change | cargo-mutants | saboteur | Time saved | saboteur, LLM takes 60 s | Time saved |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 401 s | 122 s | 69% | 121 s | 70% |
-| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 185 s | 64 s | 65% | 88 s | 52% |
-| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 166 s | 58 s | 65% | 85 s | 49% |
-| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 187 s | 80 s | 57% | 104 s | 44% |
-| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 155 s | 78 s | 50% | 107 s | 31% |
-| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 95 s | 49 s | 49% | 78 s | 18% |
-| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 38 s | 23 s | 41% | 66 s | -72% |
-| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 134 s | 94 s | 30% | 146 s | -9% |
-| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 98 s | 85 s | 13% | 82 s | 17% |
-| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 110 s | 128 s | -17% | 128 s | -17% |
-| **All ten** | **1569 s** | **782 s** | **50%** | **1005 s** | **36%** |
+| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 534 s | 112 s | 79% | 123 s | 77% |
+| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 550 s | 156 s | 72% | 151 s | 73% |
+| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 209 s | 65 s | 69% | 92 s | 56% |
+| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 239 s | 78 s | 67% | 96 s | 60% |
+| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 139 s | 66 s | 52% | 83 s | 40% |
+| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 199 s | 96 s | 52% | 123 s | 38% |
+| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 60 s | 31 s | 48% | 66 s | -9% |
+| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 171 s | 111 s | 35% | 157 s | 8% |
+| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 140 s | 96 s | 31% | 101 s | 28% |
+| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 145 s | 169 s | -17% | 174 s | -20% |
+| **All ten** | **2386 s** | **980 s** | **59%** | **1165 s** | **51%** |
 
 <!-- /bench:wait -->
 
-- **The first saboteur column** is a run that does not wait for the LLM, such as CI with a committed plan. It is the average of three runs (782 s in total).
-- **The second one** replays the second run alone (792 s without the wait) with a 60-second LLM latency on every change. Saboteur builds and tests the clean code while waiting for the LLM, so on average only 21 of the 60 seconds add to the run (1005 s in total, 36% less time than cargo-mutants).
-- **Why `bat 6822c4b` took 128 s vs 110 s:** the benchmark ran `cargo test --workspace` without a module-first filter. Killed mutants stopped at the first failing unit-test binary in under a second, whereas every surviving mutant had to run `bat`'s full ~20-second integration and doctest suite (`4 survivors = 144 s`, `3 survivors = 123 s`, `2 survivors = 118 s`). Saboteur ran longer there because 3 of its 5 bugs survived — finding **3 real missing tests** against **1** for cargo-mutants. With [`examples/rust.toml`](../examples/rust.toml) (warm cache + module-first `cargo nextest`), local reruns finish in seconds. With the 60 s LLM wait, saboteur was also slower on `ripgrep 76b7708` and `zoxide c479cc8`.
+- **The first saboteur column** is a run that does not wait for the LLM, such as CI with a committed plan. It is the average of three runs (980 s in total).
+- **The second one** replays the second run alone (984 s without the wait) with a 60-second LLM latency on every change. Saboteur builds and tests the clean code while waiting for the LLM, so on average only 18 of the 60 seconds add to the run (1165 s in total, 51% less time than cargo-mutants).
+- **Why `bat 6822c4b` took 169 s vs 145 s:** the benchmark ran `cargo test --workspace` without a module-first filter. Killed mutants stopped at the first failing unit-test binary in under a second, whereas every surviving mutant had to run `bat`'s full integration and doctest suite (`4 survivors = 186 s`, `3 survivors = 167 s`, `2 survivors = 155 s`). Saboteur ran longer there because 3 of its 5 bugs survived — finding **3 real missing tests** against **1** for cargo-mutants. With [`examples/rust.toml`](../examples/rust.toml) (warm cache + module-first `cargo nextest`), local reruns finish in seconds. With the 60 s LLM wait, saboteur was also slower on `zoxide c479cc8`.
 
 ## Survivors and missing tests
 
@@ -115,9 +115,9 @@ On itertools and on ripgrep 3860ead, the tests caught all bugs in all three sabo
 
 - **Changes.** Ten commits with 49 to 155 changed lines, 854 in total, picked by hand from recent history in December 2026. Two others were left out, because their own tests failed on clean code or did not work with `cargo nextest`.
 - **Same work.** Both tools tested only the changed lines, one mutant at a time, with `cargo test --workspace`, so the full test suite decides. Both used the same build settings, without debug information.
-- **Same start.** Each run began with an empty build folder and downloaded dependencies, on the same machine with 4 cores. Saboteur is the code before the first release, and cargo-mutants is 27.1.0.
+- **Same start.** Each run began with an empty build folder and downloaded dependencies, on the same machine with 4 cores. Saboteur is built from this repository, and cargo-mutants is 27.1.0.
 - **Bugs from the LLM.** Claude Sonnet answered the normal `check` prompt three times for each change, with up to five bugs in each answer. The answers were recorded and replayed, so the time of the call is not in the first saboteur column.
-- **Wait for the LLM.** In a real run the call happens while the clean code is built and tested, so only the rest of the wait adds time. We ran the second answer of each change again with a 60-second wait: those ten runs took 1005 s in place of 792 s (the second run alone without the wait; 782 s is the three-run average), while cargo-mutants took 1569 s. On zoxide, bat 6822c4b and ripgrep 76b7708 saboteur was then slower than cargo-mutants. We did not measure how long a real call takes.
+- **Wait for the LLM.** In a real run the call happens while the clean code is built and tested, so only the rest of the wait adds time. We ran the second answer of each change again with a 60-second wait: those ten runs took 1165 s in place of 984 s (the second run alone without the wait; 980 s is the three-run average), while cargo-mutants took 2386 s. On zoxide and bat 6822c4b saboteur was then slower than cargo-mutants. We did not measure how long a real call takes.
 - **CI.** A run with a committed plan makes no call. On zoxide, toml 85761c4 and ripgrep 109c400 such a run took as long as the one with a recorded answer, within 3 seconds.
 - **Judging.** Claude read every survivor and decided whether it is real and which test is missing. It saw only the edit, not which tool made it.
 

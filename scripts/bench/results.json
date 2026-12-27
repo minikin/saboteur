@@ -12,7 +12,7 @@
     "killed": 1,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 143.9,
+    "secs": 185.8,
     "survivors": [
      {
       "edit": [
@@ -63,7 +63,7 @@
     "killed": 2,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 123.2,
+    "secs": 167.4,
     "survivors": [
      {
       "edit": [
@@ -103,7 +103,7 @@
     "killed": 3,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 118.3,
+    "secs": 155.0,
     "survivors": [
      {
       "edit": [
@@ -133,7 +133,7 @@
    "killed": 11,
    "timed_out": 0,
    "rejected": 0,
-   "secs": 109.7,
+   "secs": 144.8,
    "survivors": [
     {
      "edit": [
@@ -147,7 +147,7 @@
     }
    ]
   },
-  "wait_60_secs": 127.9
+  "wait_60_secs": 173.7
  },
  {
   "name": "bat-9ad18d4",
@@ -162,7 +162,7 @@
     "killed": 3,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 126.0,
+    "secs": 147.7,
     "survivors": [
      {
       "edit": [
@@ -191,7 +191,7 @@
     "killed": 3,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 120.6,
+    "secs": 157.8,
     "survivors": [
      {
       "edit": [
@@ -220,7 +220,7 @@
     "killed": 4,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 120.2,
+    "secs": 162.2,
     "survivors": [
      {
       "edit": [
@@ -240,7 +240,7 @@
    "killed": 27,
    "timed_out": 0,
    "rejected": 0,
-   "secs": 400.7,
+   "secs": 550.4,
    "survivors": [
     {
      "edit": [
@@ -294,7 +294,7 @@
     }
    ]
   },
-  "wait_60_secs": 121.2
+  "wait_60_secs": 150.8
  },
  {
   "name": "eza-42ffb5f",
@@ -309,7 +309,7 @@
     "killed": 0,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 89.9,
+    "secs": 97.1,
     "survivors": [
      {
       "edit": [
@@ -371,7 +371,7 @@
     "killed": 1,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 84.7,
+    "secs": 96.2,
     "survivors": [
      {
       "edit": [
@@ -421,7 +421,7 @@
     "killed": 1,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 81.1,
+    "secs": 95.2,
     "survivors": [
      {
       "edit": [
@@ -471,7 +471,7 @@
    "killed": 10,
    "timed_out": 0,
    "rejected": 0,
-   "secs": 98.2,
+   "secs": 139.8,
    "survivors": [
     {
      "edit": [
@@ -587,7 +587,7 @@
     }
    ]
   },
-  "wait_60_secs": 81.8
+  "wait_60_secs": 100.7
  },
  {
   "name": "itertools-6c2e8f6",
@@ -602,7 +602,7 @@
     "killed": 5,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 77.0,
+    "secs": 112.4,
     "survivors": []
    },
    {
@@ -611,7 +611,7 @@
     "killed": 5,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 82.5,
+    "secs": 108.1,
     "survivors": []
    },
    {
@@ -620,16 +620,16 @@
     "killed": 5,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 82.0,
+    "secs": 114.2,
     "survivors": []
    }
   ],
   "cargo-mutants": {
    "mutants": 35,
-   "killed": 31,
-   "timed_out": 0,
+   "killed": 28,
+   "timed_out": 3,
    "rejected": 3,
-   "secs": 186.8,
+   "secs": 533.8,
    "survivors": [
     {
      "edit": [
@@ -643,7 +643,7 @@
     }
    ]
   },
-  "wait_60_secs": 104.1
+  "wait_60_secs": 123.4
  },
  {
   "name": "ripgrep-109c400",
@@ -658,7 +658,7 @@
     "killed": 2,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 60.8,
+    "secs": 70.5,
     "survivors": [
      {
       "edit": [
@@ -697,7 +697,7 @@
     "killed": 3,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 59.6,
+    "secs": 62.1,
     "survivors": [
      {
       "edit": [
@@ -726,7 +726,7 @@
     "killed": 3,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 54.3,
+    "secs": 61.3,
     "survivors": [
      {
       "edit": [
@@ -755,7 +755,7 @@
    "killed": 23,
    "timed_out": 0,
    "rejected": 0,
-   "secs": 166.2,
+   "secs": 209.0,
    "survivors": [
     {
      "edit": [
@@ -869,7 +869,7 @@
     }
    ]
   },
-  "wait_60_secs": 84.9
+  "wait_60_secs": 91.5
  },
  {
   "name": "ripgrep-3860ead",
@@ -884,7 +884,7 @@
     "killed": 5,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 76.9,
+    "secs": 94.4,
     "survivors": []
    },
    {
@@ -893,7 +893,7 @@
     "killed": 5,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 76.6,
+    "secs": 94.9,
     "survivors": []
    },
    {
@@ -902,7 +902,7 @@
     "killed": 5,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 80.3,
+    "secs": 97.8,
     "survivors": []
    }
   ],
@@ -911,7 +911,7 @@
    "killed": 32,
    "timed_out": 1,
    "rejected": 1,
-   "secs": 155.4,
+   "secs": 199.0,
    "survivors": [
     {
      "edit": [
@@ -925,7 +925,7 @@
     }
    ]
   },
-  "wait_60_secs": 106.8
+  "wait_60_secs": 123.0
  },
  {
   "name": "ripgrep-76b7708",
@@ -940,7 +940,7 @@
     "killed": 3,
     "timed_out": 1,
     "rejected": 0,
-    "secs": 116.1,
+    "secs": 128.4,
     "survivors": [
      {
       "edit": [
@@ -960,7 +960,7 @@
     "killed": 2,
     "timed_out": 1,
     "rejected": 0,
-    "secs": 112.1,
+    "secs": 126.7,
     "survivors": [
      {
       "edit": [
@@ -990,7 +990,7 @@
     "killed": 2,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 53.6,
+    "secs": 77.2,
     "survivors": [
      {
       "edit": [
@@ -1030,7 +1030,7 @@
    "killed": 13,
    "timed_out": 2,
    "rejected": 5,
-   "secs": 133.6,
+   "secs": 170.9,
    "survivors": [
     {
      "edit": [
@@ -1064,7 +1064,7 @@
     }
    ]
   },
-  "wait_60_secs": 146.1
+  "wait_60_secs": 157.0
  },
  {
   "name": "toml-85761c4",
@@ -1079,7 +1079,7 @@
     "killed": 0,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 42.7,
+    "secs": 64.7,
     "survivors": [
      {
       "edit": [
@@ -1109,7 +1109,7 @@
     "killed": 1,
     "timed_out": 0,
     "rejected": 2,
-    "secs": 49.2,
+    "secs": 63.9,
     "survivors": [
      {
       "edit": [
@@ -1139,7 +1139,7 @@
     "killed": 4,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 53.9,
+    "secs": 69.8,
     "survivors": [
      {
       "edit": [
@@ -1158,7 +1158,7 @@
    "killed": 14,
    "timed_out": 0,
    "rejected": 4,
-   "secs": 95.0,
+   "secs": 139.0,
    "survivors": [
     {
      "edit": [
@@ -1229,7 +1229,7 @@
     }
    ]
   },
-  "wait_60_secs": 77.8
+  "wait_60_secs": 83.3
  },
  {
   "name": "toml-ab695e6",
@@ -1244,7 +1244,7 @@
     "killed": 5,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 61.2,
+    "secs": 81.2,
     "survivors": []
    },
    {
@@ -1253,7 +1253,7 @@
     "killed": 5,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 61.1,
+    "secs": 77.0,
     "survivors": []
    },
    {
@@ -1262,7 +1262,7 @@
     "killed": 5,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 70.7,
+    "secs": 77.3,
     "survivors": []
    }
   ],
@@ -1271,7 +1271,7 @@
    "killed": 29,
    "timed_out": 2,
    "rejected": 5,
-   "secs": 184.9,
+   "secs": 238.7,
    "survivors": [
     {
      "edit": [
@@ -1285,7 +1285,7 @@
     }
    ]
   },
-  "wait_60_secs": 88.2
+  "wait_60_secs": 95.5
  },
  {
   "name": "zoxide-c479cc8",
@@ -1300,7 +1300,7 @@
     "killed": 0,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 23.3,
+    "secs": 32.5,
     "survivors": [
      {
       "edit": [
@@ -1360,7 +1360,7 @@
     "killed": 0,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 22.2,
+    "secs": 30.0,
     "survivors": [
      {
       "edit": [
@@ -1420,7 +1420,7 @@
     "killed": 0,
     "timed_out": 0,
     "rejected": 0,
-    "secs": 22.3,
+    "secs": 31.3,
     "survivors": [
      {
       "edit": [
@@ -1480,7 +1480,7 @@
    "killed": 11,
    "timed_out": 0,
    "rejected": 4,
-   "secs": 38.4,
+   "secs": 60.3,
    "survivors": [
     {
      "edit": [
@@ -1674,6 +1674,6 @@
     }
    ]
   },
-  "wait_60_secs": 66.0
+  "wait_60_secs": 65.7
  }
 ]
