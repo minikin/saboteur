@@ -296,12 +296,14 @@ mod tests {
             "shipping_fee",
             "test_shipping_fee",
             "shippingFee",
+            "isShippingFee",
             "TestShippingFee",
             "shipping fee",
         ] {
             let found = words(spelling);
             assert!(found.contains("shipping") && found.contains("fee"));
         }
+        assert!(!words("isShippingFee").contains("isshipping"));
         assert_eq!(
             words("alpha_1"),
             BTreeSet::from(["alpha".to_owned(), "alpha_1".to_owned()])

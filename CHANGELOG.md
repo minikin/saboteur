@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-27
+
 ### Added
 
 - `{dir}` and `{stem}` placeholders in `check`, `test` and `normalize` commands, used by `examples/go.toml` for package-first `go test ./{dir}` runs.
@@ -16,13 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Post-run clean confirmation now re-runs only the test commands that caught a mutant instead of every baseline test command.
-- Retries test open survivors from the plan file before other mutants, and cached plan mutants begin testing while new LLM calls for other files are still running.
-- `saboteur.toml` and `examples/*.toml` pass `SABOTEUR_MODEL` to the generator; `examples/typescript.toml` invokes `./node_modules/.bin/*` directly and passes `--passWithNoTests` to `vitest related`.
+- When a run reuses a plan file, open survivors run before other mutants, and cached mutants begin testing while new LLM calls for other files are still running.
+- `saboteur.toml` and `examples/*.toml` pass `SABOTEUR_MODEL` to the generator. `examples/typescript.toml` invokes `./node_modules/.bin/*` directly and passes `--passWithNoTests` to `vitest related`.
 - GitHub releases use the version's `CHANGELOG.md` section instead of auto-generated commit notes, and pull-request CI runs cancel superseded workflows.
+- Re-measured all ten `cargo-mutants` benchmark changes (59% less wall time, 51% with a 60 s LLM wait) and updated the `bat 6822c4b` and wait-time notes in `README.md`, `docs/comparison.md`, and the hero images.
 
 ### Fixed
 
-- Re-measured all ten `cargo-mutants` benchmark changes (59% less wall time, 51% with a 60 s LLM wait) and updated the `bat 6822c4b` and wait-time notes in `README.md`, `docs/comparison.md`, and the hero images.
+- Rust builds use an isolated folder when `.cargo/config.toml` or a relative `..` build path points outside the private clone.
+- `saboteur advise` scopes test files to each target, and matches `snake_case` and `camelCase` subwords when ranking test pieces.
+- JUnit XML parsing tracks nested `<testsuite>` elements, deleted comment-only files count as `"no runtime change"` when `normalize` is configured, and `.git/info/exclude` replaces its `# saboteur setup` section in place.
 
 ## [0.1.0] - 2026-12-26
 
@@ -54,5 +59,6 @@ Saboteur and cargo-crap are required checks on its own pull requests.
 - The Rust example sets `--cap-lints=warn`, so a denied warning does not reject a mutant. This replaces the `rustflags` of your Cargo config.
 - The Rust example builds each mutant once, for the check and for both test commands.
 
-[Unreleased]: https://github.com/minikin/saboteur/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/minikin/saboteur/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/minikin/saboteur/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/minikin/saboteur/releases/tag/v0.1.0

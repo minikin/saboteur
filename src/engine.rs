@@ -593,22 +593,8 @@ impl Run {
                 }
             }
         }
-        if ids.is_empty() {
-            return Ok(BTreeMap::new());
-        }
         let ids: Vec<&str> = ids.into_iter().collect();
         self.inputs.repo.blobs(&ids)
-    }
-
-    fn blob_bytes(
-        &self,
-        blobs: &Blobs,
-        id: &str,
-    ) -> Result<Vec<u8>> {
-        match blobs.get(id) {
-            Some(bytes) => Ok(bytes.clone()),
-            None => self.inputs.repo.blob(id),
-        }
     }
 
     /// A file without a line to mutate goes to `beside`, unless its change is harmless.
@@ -650,7 +636,7 @@ impl Run {
         let target_cfg = &self.inputs.config.targets[target];
         let (is_rust, has_normalize) = (target_cfg.is_rust(), target_cfg.normalize.is_some());
         let old_text = (change.old_mode.starts_with("100") && (is_rust || has_normalize))
-            .then(|| self.blob_bytes(blobs, &change.old_blob))
+            .then(|| blob_bytes(blobs, &change.old_blob))
             .transpose()?
             .and_then(|bytes| String::from_utf8(bytes).ok());
         let harmless = is_rust
@@ -716,8 +702,7 @@ impl Run {
             return Err(diff_failure(path, "a target file must be a regular file"));
         }
         let text = |blob: &str| -> Result<String> {
-            String::from_utf8(self.blob_bytes(blobs, blob)?)
-                .map_err(|_| diff_failure(path, "not UTF-8"))
+            String::from_utf8(blob_bytes(blobs, blob)?).map_err(|_| diff_failure(path, "not UTF-8"))
         };
         let head_text = text(&change.new_blob)?;
         let base_text = if change.added() {
@@ -1674,6 +1659,16 @@ fn screen(
     })
 }
 
+fn blob_bytes(
+    blobs: &Blobs,
+    id: &str,
+) -> Result<Vec<u8>> {
+    blobs
+        .get(id)
+        .cloned()
+        .ok_or_else(|| Failure::new(Stage::Diff, "cannot read git blobs").into())
+}
+
 fn compute_touched(
     target: &Target,
     base: (&str, &Lines),
@@ -1817,5 +1812,12 @@ mod tests {
             std::fs::read_to_string(to.join("deps/a.rlib")).unwrap(),
             "compiled"
         );
+    }
+
+    #[test]
+    fn missing_blob_is_a_diff_error() {
+        assert!(blob_bytes(&BTreeMap::new(), "missing").is_err());
+        let blobs = BTreeMap::from([("a".to_owned(), b"ok".to_vec())]);
+        assert_eq!(blob_bytes(&blobs, "a").ok().as_deref(), Some(&b"ok"[..]));
     }
 }
