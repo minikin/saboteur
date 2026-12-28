@@ -7,27 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
 ### Added
 
 - `narrow_test` target option with `{test}` placeholder and remembered `killer_test` and `killer_command` fields in `mutants.json`, so retries and CI replays run the last killer test first (falling back to `test` on pass or mismatch, and confirming used `narrow_test` commands on clean code).
 - `saboteur generate --provider claude|codex|openai` built-in generator subcommand supporting `--model` and `SABOTEUR_MODEL`, removing the external shell script and `jq` requirement for standard providers.
 - `saboteur init` to detect `Cargo.toml`, `package.json`, `pyproject.toml`, or `go.mod` and installed LLM credentials, write `saboteur.toml`, and run `saboteur baseline` automatically.
 - Homebrew formula generator (`scripts/homebrew-formula.sh`) and release workflow job to publish `minikin/homebrew-tap` updates for `brew install minikin/tap/saboteur`.
-
-### Changed
-
-- `saboteur.toml` and `examples/rust.toml` configure `narrow_test` for `cargo nextest`, and `examples/*.toml` use `saboteur generate --provider claude` by default.
-
-## [0.1.1] - 2026-12-27
-
-### Added
-
 - `{dir}` and `{stem}` placeholders in `check`, `test` and `normalize` commands, used by `examples/go.toml` for package-first `go test ./{dir}` runs.
 - OpenAI-compatible `curl` + `jq` HTTP API generator example in `docs/generators.md`.
 - Per-change mutant counts, noise breakdown and unique LLM-found gaps in the `cargo-mutants` benchmark tables.
 
 ### Changed
 
+- `saboteur.toml` and `examples/rust.toml` configure `narrow_test` for `cargo nextest`, and `examples/*.toml` use `saboteur generate --provider claude` by default.
 - Post-run clean confirmation now re-runs only the test commands that caught a mutant instead of every baseline test command.
 - When a run reuses a plan file, open survivors run before other mutants, and cached mutants begin testing while new LLM calls for other files are still running.
 - `saboteur.toml` and `examples/*.toml` pass `SABOTEUR_MODEL` to the generator. `examples/typescript.toml` invokes `./node_modules/.bin/*` directly and passes `--passWithNoTests` to `vitest related`.
@@ -70,6 +64,6 @@ Saboteur and cargo-crap are required checks on its own pull requests.
 - The Rust example sets `--cap-lints=warn`, so a denied warning does not reject a mutant. This replaces the `rustflags` of your Cargo config.
 - The Rust example builds each mutant once, for the check and for both test commands.
 
-[Unreleased]: https://github.com/minikin/saboteur/compare/v0.1.1...HEAD
-[0.1.1]: https://github.com/minikin/saboteur/compare/v0.1.0...v0.1.1
+[Unreleased]: https://github.com/minikin/saboteur/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/minikin/saboteur/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/minikin/saboteur/releases/tag/v0.1.0
