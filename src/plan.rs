@@ -32,13 +32,17 @@ impl Mutant {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedMutant {
     #[serde(flatten)]
     pub mutant: Mutant,
     /// It survived the last run, so it stays in the plan even when the file changes.
     #[serde(default)]
     pub open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killer_test: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killer_command: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -54,14 +58,19 @@ impl SavedFile {
         &mut self,
         survivors: impl IntoIterator<Item = SavedMutant>,
     ) {
-        for saved in survivors {
-            match self
+        for mut saved in survivors {
+            if let Some(known) = self
                 .mutants
                 .iter_mut()
                 .find(|m| m.mutant.is_same_edit(&saved.mutant))
             {
-                Some(known) => known.open = true,
-                None => self.mutants.push(saved),
+                known.open = true;
+                known.killer_test = None;
+                known.killer_command = None;
+            } else {
+                saved.killer_test = None;
+                saved.killer_command = None;
+                self.mutants.push(saved);
             }
         }
     }
@@ -423,14 +432,28 @@ mod tests {
         let copy = |open| SavedMutant {
             mutant: edit("a", "b"),
             open,
+            killer_test: Some("t::a".into()),
+            killer_command: Some(0),
         };
         for (first, second) in [(false, true), (true, false)] {
             let mut file = SavedFile::default();
-            file.add_open([copy(first)]);
+            file.mutants.push(copy(first));
             file.add_open([copy(second)]);
             let open: Vec<bool> = file.mutants.iter().map(|m| m.open).collect();
             assert_eq!(open, [true]);
+            assert_eq!(file.mutants[0].killer_test, None);
+            assert_eq!(file.mutants[0].killer_command, None);
         }
+    }
+
+    #[test]
+    fn old_mutants_json_without_killer_fields_deserializes_and_skips_none_fields() {
+        let old = r#"{"schema":1,"kind":"check","generator":"g","files":{"f":{"key":"k","mutants":[{"file":"f","search":"a","replace":"b","rationale":"r","open":false}]}}}"#;
+        let plan: Plan = serde_json::from_str(old).unwrap();
+        let saved = &plan.files["f"].mutants[0];
+        assert_eq!(saved.killer_test, None);
+        assert_eq!(saved.killer_command, None);
+        assert_eq!(serde_json::to_string(&plan).unwrap(), old);
     }
 
     #[test]
@@ -536,6 +559,29 @@ mod tests {
             let packed = batches(all.clone(), cap);
             prop_assert!(packed.iter().all(|b| b.len() == 1 || b.iter().map(|s| s.text.len()).sum::<usize>() <= cap));
             prop_assert_eq!(packed.concat(), all);
+        }
+
+        #[test]
+        fn saved_mutant_roundtrips_and_omits_empty_killer_fields(
+            file in ".*",
+            search in ".*",
+            replace in ".*",
+            rationale in ".*",
+            open in any::<bool>(),
+            killer_test in prop::option::of(".*"),
+            killer_command in prop::option::of(0usize..16),
+        ) {
+            let saved = SavedMutant {
+                mutant: Mutant { file, search, replace, rationale },
+                open,
+                killer_test,
+                killer_command,
+            };
+            let json = serde_json::to_string(&saved).unwrap();
+            prop_assert_eq!(json.contains("\"killer_test\""), saved.killer_test.is_some());
+            prop_assert_eq!(json.contains("\"killer_command\""), saved.killer_command.is_some());
+            let decoded: SavedMutant = serde_json::from_str(&json).unwrap();
+            prop_assert_eq!(decoded, saved);
         }
     }
 }

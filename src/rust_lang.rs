@@ -157,6 +157,16 @@ pub fn failed_tests(output: &str) -> Vec<String> {
     }
 }
 
+/// Extract the test path without the binary/file prefix for runner filters such as `cargo nextest -E 'test(={test})'`.
+/// Returns `None` for empty strings or doctest/should-panic labels containing `" - "`.
+pub fn narrow_test_name(failed: &str) -> Option<&str> {
+    if failed.is_empty() || failed.contains(" - ") {
+        return None;
+    }
+    let name = failed.rsplit_once(' ').map_or(failed, |(_, name)| name);
+    (!name.is_empty()).then_some(name)
+}
+
 /// The summary has one line for each test that failed in the end: `FAIL [   0.005s] (1/3) shop::api tests::timeout`.
 fn failed_in_nextest(output: &str) -> Vec<String> {
     let name = |line: &str| {
@@ -415,6 +425,8 @@ fn module_path(inside: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     #[test]
@@ -646,5 +658,35 @@ mod tests {
         )
         .unwrap();
         assert!(is_shared_in_clone(&clone, "custom"));
+    }
+
+    #[test]
+    fn narrow_test_name_strips_binary_prefix_and_skips_doctests() {
+        assert_eq!(
+            narrow_test_name("saboteur::check a_survivor_is_replayed"),
+            Some("a_survivor_is_replayed")
+        );
+        assert_eq!(
+            narrow_test_name("saboteur::bin/saboteur config::tests::foo"),
+            Some("config::tests::foo")
+        );
+        assert_eq!(narrow_test_name("a_b src/lib.rs t::x"), Some("t::x"));
+        assert_eq!(narrow_test_name("a::b"), Some("a::b"));
+        assert_eq!(narrow_test_name(""), None);
+        assert_eq!(narrow_test_name("bin "), None);
+        assert_eq!(narrow_test_name("b src/lib.rs - x (line 1)"), None);
+        assert_eq!(narrow_test_name("c - should panic"), None);
+    }
+
+    proptest! {
+        #[test]
+        fn narrow_test_name_strips_prefix_and_contains_no_spaces(
+            binary in "[a-z0-9_:-]{1,20}",
+            test_path in "[a-z0-9_:]{1,30}",
+        ) {
+            let formatted = format!("{binary} {test_path}");
+            prop_assert_eq!(narrow_test_name(&formatted), Some(test_path.as_str()));
+            prop_assert_eq!(narrow_test_name(&test_path), Some(test_path.as_str()));
+        }
     }
 }

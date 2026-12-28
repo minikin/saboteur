@@ -71,11 +71,12 @@ You still have to say yes to that run, and to any mutant the agent wants to dism
 ## Install
 
 ```sh
-cargo binstall saboteur          # ready binary, nothing is compiled
-cargo install saboteur --locked  # from source, Rust 1.89 or newer
+brew install minikin/tap/saboteur  # Homebrew on macOS or Linux
+cargo binstall saboteur            # ready binary, nothing is compiled
+cargo install saboteur --locked    # from source, Rust 1.89 or newer
 ```
 
-You do not need Rust. This does the same without Cargo, here for Linux on x86_64:
+You do not need Rust. This does the same without Homebrew or Cargo, here for Linux on x86_64:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/minikin/saboteur/releases/latest/download/saboteur-x86_64-unknown-linux-musl.tar.gz | sudo tar xzo -C /usr/local/bin saboteur
@@ -85,18 +86,18 @@ The other archives end in `aarch64-unknown-linux-musl`, `aarch64-apple-darwin` a
 
 ## Quick start
 
-1. **Config.** Copy the closest file from [`examples/`](examples) to `saboteur.toml` in your repository and commit it. There is one for Python, TypeScript, Go and Rust. The Rust one needs [`cargo-nextest`](https://nexte.st).
-2. **LLM.** Install a generator, the command that calls your LLM. [`examples/saboteur-claude`](examples/saboteur-claude) is one in a few lines of shell. It needs `claude`, signed in, and `jq`. Copy it to a folder on your `PATH`, outside the repository, and run `chmod +x` on it.
-3. **Check the setup.** This builds and tests the clean code and never calls the LLM:
+1. **Initialize and check the baseline.** Run `saboteur init` in your repository. It detects `Cargo.toml`, `package.json`, `pyproject.toml`, or `go.mod`, picks an installed provider (`claude`, `codex`, or `OPENAI_API_KEY`) for the built-in `saboteur generate` command, writes `saboteur.toml`, and runs `saboteur baseline` to verify your clean build and tests without calling an LLM:
+
+   ```sh
+   saboteur init
+   ```
+
+   To configure by hand instead, copy the closest file from [`examples/`](examples) to `saboteur.toml` (the Rust one needs [`cargo-nextest`](https://nexte.st)). Any custom `[generator]` `command = [...]` works too, such as [`examples/saboteur-claude`](examples/saboteur-claude) or the scripts in [Write a generator](docs/generators.md). Commit `saboteur.toml` when ready.
+
+2. **Test your change.** Commit it first, because saboteur tests commits:
 
    ```sh
    work=/tmp/saboteur-$(basename "$PWD")
-   saboteur baseline --config saboteur.toml --out "$work/report.json"
-   ```
-
-4. **Test your change.** Commit it first, because saboteur tests commits:
-
-   ```sh
    saboteur check --config saboteur.toml --plan "$work/plan.json" --out "$work/report.json"
    ```
 

@@ -6,7 +6,9 @@ Most of a run is your own build and tests. In `check`, the command that catches 
 
 `test` is a list, and it stops at the first command that fails. Put a fast command for the changed module first and the full suite last, as in [`examples/rust.toml`](../examples/rust.toml). A fast command also makes the second run of each kill cheap.
 
-Two runs are skipped when they cannot change the result. Once a mutant has survived, one failure is enough for the others. And `check` leaves out the last run of the clean tests, because the run fails anyway. When that confirmation run happens, it re-runs only the test commands that caught a mutant, so kills from a fast module test never trigger the full suite at the end. `advise` never repeats a kill, and it always confirms the commands that caught a mutant.
+When a mutant is killed, `mutants.json` records `killer_test` (the first failed test name) and `killer_command` (the index in `test`). On retries and CI replays, saboteur runs `narrow_test` first when configured, substituting `{test}` from `killer_test`. Two kills finish without running `test`. If `narrow_test` passes, finds no tests, or flakes, saboteur falls back to `test` starting with the remembered `killer_command`.
+
+Two runs are skipped when they cannot change the result. Once a mutant has survived, one failure is enough for the others. And `check` leaves out the last run of the clean tests, because the run fails anyway. When that confirmation run happens, it re-runs only the `test` and `narrow_test` commands that caught a mutant, so kills from a narrow or fast module test never trigger the full suite at the end. `advise` never repeats a kill, and it always confirms the commands that caught a mutant.
 
 ## Build less in Rust
 

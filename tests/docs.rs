@@ -156,7 +156,7 @@ fn commands_and_options_in_the_documentation_exist() {
     }
     assert_eq!(
         seen,
-        ["advise", "baseline", "check", "guide"]
+        ["advise", "baseline", "check", "generate", "guide", "init"]
             .map(str::to_owned)
             .into()
     );
@@ -209,10 +209,6 @@ fn the_guide_is_short_and_repeats_the_example_files_exactly() {
         assert!(example.remove(shared).is_some(), "{shared}");
     }
     assert_eq!(rust, example);
-    assert_eq!(
-        block("sh", "#!/bin/sh\n# Generator"),
-        read("examples/saboteur-claude")
-    );
 }
 
 #[test]

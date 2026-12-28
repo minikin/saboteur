@@ -9,7 +9,7 @@ A merge conflict in `mutants.json` leaves a file that is not a valid plan. Sabot
 
 A plan fits only the exact code of the changed files, the changed lines and the generator settings. In Rust, test code inside those files may change. When one of them differs, saboteur asks for new mutants, finds no generator and ends in `BLOCKED` with exit code 4. A mutant that survives ends in `SURVIVORS` with exit code 1. Either way the job fails, so an old or missing plan cannot pass.
 
-A kill needs two failures of the same test command, in CI too. This lowers the risk from flaky tests and does not remove it.
+A kill needs two failures of the same test command, in CI too. This lowers the risk from flaky tests and does not remove it. When `mutants.json` includes `killer_test` and `killer_command` from the local run, CI runs `narrow_test` (when configured) or the remembered `test` command first instead of running the whole test list for every mutant.
 
 CI proves that the tests kill these mutants. It cannot prove that an LLM wrote them. Someone who writes the plan by hand can fill it with easy ones, so read the plan when you do not trust the author.
 

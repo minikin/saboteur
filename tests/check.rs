@@ -5073,10 +5073,10 @@ fn with_the_rust_example(
     old: &str,
     new: &str,
 ) {
-    let config = include_str!("../examples/rust.toml").replace(
-        "\"/usr/bin/env\", \"saboteur-claude\"",
-        &format!("\"{}\"", lab.path("generator").display()),
-    );
+    let example = include_str!("../examples/rust.toml");
+    let needle = "\"/usr/bin/env\", \"saboteur\", \"generate\", \"--provider\", \"claude\"";
+    assert!(example.contains(needle), "examples/rust.toml changed");
+    let config = example.replace(needle, &format!("\"{}\"", lab.path("generator").display()));
     git(&lab.repo(), &["rm", "-qrf", "."]);
     fs::create_dir_all(lab.repo().join("src")).unwrap();
     let manifest = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
@@ -5976,6 +5976,420 @@ fn a_non_utf8_target_file_blocks_the_diff() {
     assert_eq!(
         (code, &report["failure"]["stage"], &report["reason"]),
         (4, &json!("diff"), &json!("src/binary.sh: not UTF-8")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn remembered_killer_test_and_command_are_recorded_and_replayed_via_narrow_test() {
+    let lab = Lab::new();
+    let mutant_full_log = lab.path("mutant_full_runs");
+    let narrow_log = lab.path("narrow_runs");
+    let pass_json = r#"{"testResults":[{"name":"suite","status":"passed","assertionResults":[{"fullName":"ok","status":"passed"}]}]}"#;
+    let fail_json = r#"{"testResults":[{"name":"suite","status":"failed","assertionResults":[{"fullName":"killer_case","status":"failed"}]}]}"#;
+
+    let cmd0 = lab.path("cmd0.sh");
+    let cmd1 = lab.path("cmd1.sh");
+    let narrow = lab.path("narrow.sh");
+    fs::write(
+        &cmd0,
+        format!(
+            "grep -q -- '-lt 3 ' src/limit.sh || echo cmd0 >> {}\nprintf '%s' '{pass_json}' > \"$1\"\nexit 0\n",
+            mutant_full_log.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &cmd1,
+        format!(
+            "if grep -q -- '-lt 3 ' src/limit.sh; then printf '%s' '{pass_json}' > \"$1\"; exit 0; fi\n\
+             echo cmd1 >> {}\nprintf '%s' '{fail_json}' > \"$1\"\nexit 1\n",
+            mutant_full_log.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &narrow,
+        format!(
+            "if grep -q -- '-lt 3 ' src/limit.sh; then echo \"clean:$1\" >> {0}; printf '%s' '{pass_json}' > \"$2\"; exit 0; fi\n\
+             echo \"mutant:$1\" >> {0}\nprintf '%s' '{fail_json}' > \"$2\"\nexit 1\n",
+            narrow_log.display()
+        ),
+    )
+    .unwrap();
+    let base_cfg = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let two_cmds_cfg = base_cfg
+        .replace(
+            "test = [[\"sh\", \"test.sh\"]]",
+            &format!(
+                "test = [[\"sh\", \"{}\", \"{{report}}\"], [\"sh\", \"{}\", \"{{report}}\"]]",
+                cmd0.display(),
+                cmd1.display()
+            ),
+        )
+        .replace(
+            "evidence = { format = \"exit-code\", killed = [1], no_tests = [4] }",
+            "evidence = { format = \"jest-json\" }",
+        );
+    let cfg_path = lab.path("two_cmds.toml");
+    fs::write(&cfg_path, &two_cmds_cfg).unwrap();
+
+    let (code, report) = lab.check_with(&cfg_path);
+    assert_eq!(
+        (
+            code,
+            &report["verdict"],
+            &report["counts"]["killed"],
+            lab.calls()
+        ),
+        (0, &json!("PASS"), &json!(2), 1),
+        "{report:#}"
+    );
+    let plan: Value = serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+    for entry in plan["files"]["src/limit.sh"]["mutants"].as_array().unwrap() {
+        assert_eq!(entry["killer_test"], "suite::killer_case", "{plan:#}");
+        assert_eq!(entry["killer_command"], 1, "{plan:#}");
+    }
+
+    // Adding `narrow_test` preserves `plan_key` (`plan_reused: true`) and skips full `test` on replay.
+    let _ = fs::remove_file(&mutant_full_log);
+    let narrow_cfg_path = lab.path("narrow.toml");
+    fs::write(
+        &narrow_cfg_path,
+        two_cmds_cfg.replace(
+            "evidence = { format = \"jest-json\" }",
+            &format!(
+                "narrow_test = [\"sh\", \"{}\", \"{{test}}\", \"{{report}}\"]\nevidence = {{ format = \"jest-json\" }}",
+                narrow.display()
+            ),
+        ),
+    )
+    .unwrap();
+    let (code, report) = lab.check_with(&narrow_cfg_path);
+    assert_eq!(
+        (
+            code,
+            &report["verdict"],
+            &report["plan"]["plan_reused"],
+            &report["kills_confirmed"],
+            lab.calls()
+        ),
+        (0, &json!("PASS"), &json!(true), &json!(true), 1),
+        "{report:#}"
+    );
+    assert!(!mutant_full_log.exists(), "full test list ran on mutants");
+    let narrow_runs = fs::read_to_string(&narrow_log).unwrap();
+    assert_eq!(
+        narrow_runs.matches("mutant:suite::killer_case\n").count(),
+        4
+    );
+    assert_eq!(narrow_runs.matches("clean:suite::killer_case\n").count(), 1);
+}
+
+#[test]
+fn passing_or_flaky_narrow_test_falls_back_to_full_test_list_ordered_by_killer_command() {
+    let lab = Lab::new();
+    let order_log = lab.path("order_runs");
+    let pass_json = r#"{"testResults":[{"name":"suite","status":"passed","assertionResults":[{"fullName":"ok","status":"passed"}]}]}"#;
+    let fail_json = r#"{"testResults":[{"name":"suite","status":"failed","assertionResults":[{"fullName":"killer_b","status":"failed"}]}]}"#;
+
+    let cmd0 = lab.path("cmd0.sh");
+    let cmd1 = lab.path("cmd1.sh");
+    let narrow = lab.path("narrow.sh");
+    fs::write(
+        &cmd0,
+        format!(
+            "grep -q -- '-lt 3 ' src/limit.sh || echo cmd0 >> {}\nprintf '%s' '{pass_json}' > \"$1\"\nexit 0\n",
+            order_log.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &cmd1,
+        format!(
+            "if grep -q -- '-lt 3 ' src/limit.sh; then printf '%s' '{pass_json}' > \"$1\"; exit 0; fi\n\
+             echo cmd1 >> {}\nprintf '%s' '{fail_json}' > \"$1\"\nexit 1\n",
+            order_log.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &narrow,
+        format!("printf '%s' '{pass_json}' > \"$2\"\nexit 0\n"),
+    )
+    .unwrap();
+    let cfg_path = lab.path("cfg.toml");
+    let cfg_text = fs::read_to_string(lab.repo().join("saboteur.toml"))
+        .unwrap()
+        .replace(
+            "mutant_floor_secs = 2",
+            "mutant_floor_secs = 2\nmin_killed = 1",
+        )
+        .replace(
+            "test = [[\"sh\", \"test.sh\"]]",
+            &format!(
+                "test = [[\"sh\", \"{}\", \"{{report}}\"], [\"sh\", \"{}\", \"{{report}}\"]]\n\
+                 narrow_test = [\"sh\", \"{}\", \"{{test}}\", \"{{report}}\"]",
+                cmd0.display(),
+                cmd1.display(),
+                narrow.display()
+            ),
+        )
+        .replace(
+            "evidence = { format = \"exit-code\", killed = [1], no_tests = [4] }",
+            "evidence = { format = \"jest-json\" }",
+        );
+    fs::write(&cfg_path, cfg_text).unwrap();
+    lab.generator(&answer(&[mutant("-lt 3", "-le 3")]));
+    assert_eq!(lab.check_with(&cfg_path).0, 0);
+
+    // Passing `narrow_test` falls back to `test` ordered with `killer_command = 1` first, so `cmd0` does not run.
+    let _ = fs::remove_file(&order_log);
+    let (code, report) = lab.check_with(&cfg_path);
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("PASS")),
+        "{report:#}"
+    );
+    assert_eq!(fs::read_to_string(&order_log).unwrap(), "cmd1\ncmd1\n");
+
+    // A flaky `narrow_test` (fails once, passes second) falls back to full `test`; if full `test` passes, mutant survives.
+    let flaky_flag = lab.path("flaky_flag");
+    fs::write(
+        &narrow,
+        format!(
+            "if ! grep -q -- '-lt 3 ' src/limit.sh && [ ! -e {0} ]; then : > {0}; printf '%s' '{fail_json}' > \"$2\"; exit 1; fi\n\
+             printf '%s' '{pass_json}' > \"$2\"\nexit 0\n",
+            flaky_flag.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &cmd1,
+        format!("printf '%s' '{pass_json}' > \"$1\"\nexit 0\n"),
+    )
+    .unwrap();
+    let (code, report) = lab.check_with(&cfg_path);
+    assert_eq!(
+        (code, &report["verdict"], &report["mutants"][0]["flaky"]),
+        (1, &json!("SURVIVORS"), &json!(true)),
+        "{report:#}"
+    );
+    let plan: Value = serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+    let saved = &plan["files"]["src/limit.sh"]["mutants"][0];
+    assert_eq!(saved["open"], true);
+    assert!(saved.get("killer_test").is_none() && saved.get("killer_command").is_none());
+}
+
+#[test]
+fn narrow_test_failing_on_clean_code_during_confirm_blocks() {
+    let lab = Lab::new();
+    let tripped = lab.path("tripped");
+    let narrow = lab.path("narrow.sh");
+    fs::write(
+        &narrow,
+        format!(
+            "if grep -q -- '-lt 3 ' src/limit.sh; then [ ! -e {0} ] || exit 1; exit 0; fi\n\
+             : > {0}\nexit 1\n",
+            tripped.display()
+        ),
+    )
+    .unwrap();
+    let cfg = lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        &format!(
+            "test = [[\"sh\", \"test.sh\"]]\nnarrow_test = [\"sh\", \"{}\", \"{{test}}\"]",
+            narrow.display()
+        ),
+    );
+
+    assert_eq!(lab.check_with(&cfg).0, 0);
+    let mut raw: Value = serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+    for entry in raw["files"]["src/limit.sh"]["mutants"]
+        .as_array_mut()
+        .unwrap()
+    {
+        entry["killer_test"] = json!("limit::allow");
+        entry["killer_command"] = json!(0);
+    }
+    fs::write(lab.path("plan.json"), raw.to_string()).unwrap();
+
+    let (code, report) = lab.check_with(&cfg);
+    assert_eq!(
+        (
+            code,
+            &report["verdict"],
+            &report["kills_confirmed"],
+            &report["failure"]["stage"]
+        ),
+        (4, &json!("BLOCKED"), &json!(false), &json!("baseline")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn exit_code_narrow_test_preserves_killer_test_on_replay_and_rust_strips_prefix() {
+    let lab = Lab::new();
+    let narrow_arg = lab.path("narrow_arg");
+    fs::create_dir_all(lab.repo().join("rust")).unwrap();
+    lab.write("rust/a.rs", "fn a() -> u8 { 1 }\n");
+    lab.write(
+        "test.sh",
+        "if grep -q '{ 2 }' rust/a.rs; then exit 0; fi\n\
+         printf '     Summary [   0.001s] 1 test run: 0 passed, 1 failed, 0 skipped\\n'\n\
+         printf '        FAIL [   0.001s] (1/1) mypkg::lib tests::k\\n'\n\
+         exit 100\n",
+    );
+    lab.write(
+        "narrow.sh",
+        &format!(
+            "if grep -q '{{ 2 }}' rust/a.rs; then exit 0; fi\nprintf '%s\\n' \"$1\" >> {}\nexit 100\n",
+            narrow_arg.display()
+        ),
+    );
+    let base_cfg = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let rust_cfg = base_cfg
+        .replace("ignore = [", "ignore = [\"narrow.sh\", ")
+        .replace("name = \"shell\"", "name = \"rust\"\nlanguage = \"rust\"")
+        .replace("include = [\"src/*.sh\"]", "include = [\"rust/*.rs\"]")
+        .replace("[\"sh\", \"-n\", \"{file}\"]", "[\"true\"]")
+        .replace(
+            "evidence = { format = \"exit-code\", killed = [1], no_tests = [4] }",
+            "evidence = { format = \"exit-code\", killed = [100], no_tests = [4] }",
+        );
+    lab.write("saboteur.toml", &rust_cfg);
+    lab.commit();
+    lab.write("rust/a.rs", "fn a() -> u8 { 2 }\n");
+    lab.commit();
+    lab.generator(&answer(&[
+        json!({"file": "rust/a.rs", "search": "{ 2 }", "replace": "{ 3 }", "rationale": "r"}),
+    ]));
+    let cfg_one = lab.config_with(
+        "mutant_floor_secs = 2",
+        "mutant_floor_secs = 2\nmin_killed = 1",
+    );
+    assert_eq!(lab.check_with(&cfg_one).0, 0);
+    let plan: Value = serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+    assert_eq!(
+        plan["files"]["rust/a.rs"]["mutants"][0]["killer_test"],
+        "mypkg::lib tests::k"
+    );
+
+    let narrow_cfg = lab.config_with(
+        "mutant_floor_secs = 2\n",
+        "mutant_floor_secs = 2\nmin_killed = 1\n",
+    );
+    let text = fs::read_to_string(&narrow_cfg).unwrap().replace(
+        "test = [[\"sh\", \"test.sh\"]]",
+        "test = [[\"sh\", \"test.sh\"]]\nnarrow_test = [\"sh\", \"narrow.sh\", \"{test}\"]",
+    );
+    fs::write(&narrow_cfg, text).unwrap();
+    let (code, report) = lab.check_with(&narrow_cfg);
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("PASS")),
+        "{report:#}"
+    );
+    assert_eq!(
+        fs::read_to_string(&narrow_arg).unwrap(),
+        "tests::k\ntests::k\n"
+    );
+    let plan_after: Value =
+        serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+    assert_eq!(
+        plan_after["files"]["rust/a.rs"]["mutants"][0]["killer_test"],
+        "mypkg::lib tests::k"
+    );
+}
+
+#[test]
+fn mutants_json_without_killer_fields_is_backwards_compatible() {
+    let lab = Lab::new();
+    let narrow = lab.path("narrow.sh");
+    fs::write(&narrow, "exit 1\n").unwrap();
+    assert_eq!(lab.check().0, 0);
+    let mut plan: Value =
+        serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+    for entry in plan["files"]["src/limit.sh"]["mutants"]
+        .as_array_mut()
+        .unwrap()
+    {
+        entry.as_object_mut().unwrap().remove("killer_test");
+        entry.as_object_mut().unwrap().remove("killer_command");
+    }
+    fs::write(lab.path("plan.json"), plan.to_string()).unwrap();
+
+    let cfg = lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        &format!(
+            "test = [[\"sh\", \"test.sh\"]]\nnarrow_test = [\"sh\", \"{}\", \"{{test}}\"]",
+            narrow.display()
+        ),
+    );
+    let (code, report) = lab.check_with(&cfg);
+    assert_eq!(
+        (
+            code,
+            &report["verdict"],
+            &report["plan"]["plan_reused"],
+            lab.calls()
+        ),
+        (0, &json!("PASS"), &json!(true), 1),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn check_still_rejects_broken_mutants_after_a_survivor() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[
+        mutant("# limit is 3", "# limit is 3 still"),
+        mutant("[ \"$1\" -lt 3 ]", "if then fi"),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (
+            code,
+            &report["counts"]["survived"],
+            &report["counts"]["check_failed"]
+        ),
+        (1, &json!(1), &json!(1)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn narrow_test_timeout_falls_back_to_full_test_list() {
+    let lab = Lab::new();
+    let cfg_full = lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        "test = [[\"sh\", \"-c\", \"sh test.sh || { echo '<testsuite><testcase name=\\\"t\\\"><failure/></testcase></testsuite>' > {report}; exit 1; }\"]]",
+    );
+    assert_eq!(lab.check_with(&cfg_full).0, 0);
+
+    let slow = lab.path("slow_narrow.sh");
+    fs::write(&slow, "sleep 3\n").unwrap();
+    let cfg_narrow = fs::read_to_string(&cfg_full)
+        .unwrap()
+        .replace("mutant_floor_secs = 2", "mutant_floor_secs = 1")
+        .replace(
+            "evidence =",
+            &format!(
+                "narrow_test = [\"sh\", \"{}\", \"{{test}}\"]\nevidence =",
+                slow.display()
+            ),
+        );
+    let narrow_path = lab.path("narrow_timeout.toml");
+    fs::write(&narrow_path, cfg_narrow).unwrap();
+    let (code, report) = lab.check_with(&narrow_path);
+    assert_eq!(
+        (
+            code,
+            &report["verdict"],
+            &report["counts"]["killed"],
+            &report["counts"]["timed_out"]
+        ),
+        (0, &json!("PASS"), &json!(2), &json!(0)),
         "{report:#}"
     );
 }

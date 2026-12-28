@@ -6,7 +6,9 @@ mod crew;
 mod engine;
 mod evidence;
 mod exec;
+mod generate;
 mod generator;
+mod init;
 mod junit;
 mod lines;
 mod plan;
@@ -47,6 +49,24 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Provider {
+    Claude,
+    Codex,
+    Openai,
+}
+
+impl Provider {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Openai => "openai",
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Build and test the clean head without calling the generator
@@ -71,49 +91,134 @@ enum Command {
         #[arg(long)]
         plan: PathBuf,
     },
+    /// Call an LLM provider to generate mutants from stdin JSON
+    Generate {
+        /// LLM provider to call
+        #[arg(long, value_enum)]
+        provider: Provider,
+        /// Model name override
+        #[arg(long, env = "SABOTEUR_MODEL")]
+        model: Option<String>,
+    },
+    /// Write saboteur.toml for this repository and check the baseline
+    Init {
+        /// Path to the repository
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Where to write the config [default: <repo>/saboteur.toml]
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Overwrite an existing config file
+        #[arg(long)]
+        force: bool,
+        /// Generator provider to configure [default: auto-detected]
+        #[arg(long, value_enum)]
+        provider: Option<Provider>,
+        /// Model name passed to `saboteur generate`
+        #[arg(long)]
+        model: Option<String>,
+        /// Private clones and warm builds [default: the user's cache folder]
+        #[arg(long, env = "SABOTEUR_CACHE")]
+        cache_dir: Option<PathBuf>,
+        /// The commit the baseline change starts from
+        #[arg(long)]
+        base: Option<String>,
+        /// The commit to check in the baseline
+        #[arg(long, default_value = "HEAD")]
+        head: String,
+        /// Where to write the baseline JSON report [default: inside --cache-dir]
+        #[arg(long)]
+        baseline_out: Option<PathBuf>,
+        /// Write saboteur.toml without running `saboteur baseline`
+        #[arg(long)]
+        no_baseline: bool,
+    },
     /// Print the guide for coding agents. It needs no network and matches this version
     Guide,
 }
 
 #[derive(Args)]
-struct Common {
+pub(crate) struct Common {
     /// The commit the change starts from. It must be an ancestor of head [default: where head left the main branch]
     #[arg(long)]
-    base: Option<String>,
+    pub(crate) base: Option<String>,
     /// The commit to test
     #[arg(long, default_value = "HEAD")]
-    head: String,
+    pub(crate) head: String,
     /// Where to write the JSON report
     #[arg(long)]
-    out: PathBuf,
+    pub(crate) out: PathBuf,
     /// Path to the git repository to test
     #[arg(long, default_value = ".")]
-    repo: PathBuf,
+    pub(crate) repo: PathBuf,
     /// Use this config instead of the one committed at base
     #[arg(long)]
-    config: Option<PathBuf>,
+    pub(crate) config: Option<PathBuf>,
     /// Private clones and warm builds [default: the user's cache folder]
     #[arg(long, env = "SABOTEUR_CACHE")]
-    cache_dir: Option<PathBuf>,
+    pub(crate) cache_dir: Option<PathBuf>,
     /// Mutants to test at the same time, each in its own clone. Only for tests that can run side by side
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=64))]
-    jobs: u8,
+    pub(crate) jobs: u8,
 }
 
 fn main() -> ExitCode {
-    let (common, plan, dismissals) = match Cli::parse().command {
-        Command::Baseline(common) => (common, None, None),
+    match Cli::parse().command {
+        Command::Baseline(common) => run_baseline(common),
         Command::Check {
             common,
             plan,
             dismissals,
-        } => (common, Some((Kind::Check, plan)), dismissals),
-        Command::Advise { common, plan } => (common, Some((Kind::Advise, plan)), None),
-        Command::Guide => return print_guide(),
-    };
+        } => run_report(common, Some((Kind::Check, plan)), dismissals.as_deref()),
+        Command::Advise { common, plan } => run_report(common, Some((Kind::Advise, plan)), None),
+        Command::Generate { provider, model } => {
+            generate::run(provider, clean_opt(model).as_deref())
+        },
+        Command::Init {
+            repo,
+            out,
+            force,
+            provider,
+            model,
+            cache_dir,
+            base,
+            head,
+            baseline_out,
+            no_baseline,
+        } => init::run(init::InitArgs {
+            repo,
+            out,
+            force,
+            provider,
+            model: clean_opt(model),
+            cache_dir,
+            base,
+            head,
+            baseline_out,
+            no_baseline,
+        }),
+        Command::Guide => print_guide(),
+    }
+}
+
+pub(crate) fn clean_opt(value: Option<String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+pub(crate) fn run_baseline(common: Common) -> ExitCode {
+    run_report(common, None, None)
+}
+
+fn run_report(
+    common: Common,
+    plan: Option<(Kind, PathBuf)>,
+    dismissals: Option<&Path>,
+) -> ExitCode {
     let out = common.out.clone();
-    let plan_path = plan.as_ref().map(|(_, path)| path);
-    let inputs = [plan_path, dismissals.as_ref(), common.config.as_ref()];
+    let plan_path = plan.as_ref().map(|(_, path)| path.as_path());
+    let inputs = [plan_path, dismissals, common.config.as_deref()];
     if inputs.into_iter().flatten().any(|path| is_same(path, &out)) {
         eprintln!("error: --out names a file that saboteur reads, give the report its own file");
         return ExitCode::from(2);
@@ -129,7 +234,7 @@ fn main() -> ExitCode {
         eprintln!("error: cannot replace {}: {error}", out.display());
         return ExitCode::from(Verdict::Blocked.exit_code());
     }
-    let result = run(common, plan, dismissals.as_deref()).and_then(|report| {
+    let result = run(common, plan, dismissals).and_then(|report| {
         // Before the file, because the mutants are paid for and the disk can be full. A reader that went away changes
         // nothing.
         let _ = print(&summary::write(&report, &out));
@@ -357,7 +462,7 @@ fn missing_config(
     Stop::Usage(message)
 }
 
-fn default_cache() -> Result<PathBuf> {
+pub(crate) fn default_cache() -> Result<PathBuf> {
     let set = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())

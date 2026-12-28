@@ -27,4 +27,5 @@ test = [
   ["cargo", "nextest", "run", "--locked", "-E", "test(/^{module}::/)"],
   ["cargo", "nextest", "run", "--locked"],
 ]
+narrow_test = ["cargo", "nextest", "run", "--locked", "-E", "test(={test})"]
 evidence = { format = "exit-code", killed = [100], no_tests = [4] }

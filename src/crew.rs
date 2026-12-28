@@ -20,6 +20,8 @@ pub struct Task {
     pub dismissed: bool,
     pub subject: usize,
     pub text: String,
+    pub killer_test: Option<String>,
+    pub killer_command: Option<usize>,
     pub result: MutantResult,
 }
 
@@ -351,10 +353,15 @@ impl Crew {
             .iter()
             .flat_map(|worker| worker.killer_tests.iter().cloned())
             .collect();
+        let used_narrows: BTreeSet<(String, String)> = self
+            .workers
+            .iter()
+            .flat_map(|worker| worker.killer_narrows.iter().cloned())
+            .collect();
         let jobs = u32::try_from(self.workers.len()).unwrap_or(u32::MAX);
         self.all(|number, worker| {
             worker.pause(worker.clean_time(&used_tests) * number / jobs);
-            worker.confirm(killed.iter().copied(), &used_tests)
+            worker.confirm(killed.iter().copied(), &used_tests, &used_narrows)
         })
     }
 }
@@ -369,7 +376,14 @@ fn run_one_task(
 ) -> Result<MutantResult> {
     let mut result = task.result.clone();
     let twice = !once.load(Ordering::Relaxed);
-    worker.test(&subjects[task.subject], &task.text, twice, &mut result)?;
+    worker.test(
+        &subjects[task.subject],
+        &task.text,
+        task.killer_test.as_deref(),
+        task.killer_command,
+        twice,
+        &mut result,
+    )?;
     if result.status.is_gap() && !task.dismissed {
         once.store(true, Ordering::Relaxed);
     }
@@ -401,6 +415,8 @@ mod tests {
             dismissed,
             subject,
             text: String::new(),
+            killer_test: None,
+            killer_command: None,
             result: MutantResult::new(&mutant),
         }
     }

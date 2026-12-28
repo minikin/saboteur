@@ -471,6 +471,8 @@ impl Run {
                         dismissed: self.inputs.dismissals.contains_key(&result.id),
                         subject,
                         text,
+                        killer_test: saved.killer_test.clone(),
+                        killer_command: saved.killer_command,
                         result,
                     });
                 },
@@ -1165,6 +1167,8 @@ impl Run {
             file.mutants.push(SavedMutant {
                 mutant,
                 open: false,
+                killer_test: None,
+                killer_command: None,
             });
         }
     }
@@ -1330,6 +1334,8 @@ impl Run {
                     .map(|mutant| SavedMutant {
                         mutant,
                         open: false,
+                        killer_test: None,
+                        killer_command: None,
                     })
                     .collect();
                 self.test_mutants(crew, &saved, &mut BTreeMap::new())?;
@@ -1397,6 +1403,8 @@ impl Run {
                         dismissed: self.inputs.dismissals.contains_key(&result.id),
                         subject,
                         text,
+                        killer_test: saved.killer_test.clone(),
+                        killer_command: saved.killer_command,
                         result,
                     });
                 },
@@ -1434,27 +1442,35 @@ impl Run {
                 file.mutants.retain(|m| fits(&m.mutant));
             }
         }
-        let results: BTreeMap<(&str, &str, &str), Status> = self
+        let results: BTreeMap<(&str, &str, &str), MutantOutcome<'_>> = self
             .mutants
             .iter()
             .map(|m| {
                 (
                     (m.file.as_str(), m.search.as_str(), m.replace.as_str()),
-                    m.status,
+                    MutantOutcome {
+                        status: m.status,
+                        first_failed: m.failed_tests.first().map(String::as_str),
+                        killer_command: m.killer_command,
+                        killed_by_narrow: m.killed_by_narrow,
+                    },
                 )
             })
             .collect();
         for saved in self.plan.files.values_mut().flat_map(|f| &mut f.mutants) {
-            let Mutant {
-                file,
-                search,
-                replace,
-                ..
-            } = &saved.mutant;
-            match results.get(&(file.as_str(), search.as_str(), replace.as_str())) {
-                Some(Status::Killed) if self.kills_confirmed => saved.open = false,
-                Some(status) if status.is_open() => saved.open = true,
-                _ => {},
+            let outcome = {
+                let Mutant {
+                    file,
+                    search,
+                    replace,
+                    ..
+                } = &saved.mutant;
+                results
+                    .get(&(file.as_str(), search.as_str(), replace.as_str()))
+                    .copied()
+            };
+            if let Some(outcome) = outcome {
+                update_saved_mutant(saved, outcome, self.kills_confirmed);
             }
         }
     }
@@ -1627,6 +1643,46 @@ impl Run {
             mutants: self.mutants,
             timing_ms: self.timing,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MutantOutcome<'a> {
+    status: Status,
+    first_failed: Option<&'a str>,
+    killer_command: Option<usize>,
+    killed_by_narrow: bool,
+}
+
+fn update_saved_mutant(
+    saved: &mut SavedMutant,
+    outcome: MutantOutcome<'_>,
+    kills_confirmed: bool,
+) {
+    match outcome.status {
+        Status::Killed => {
+            if outcome.killed_by_narrow {
+                if let Some(name) = outcome.first_failed {
+                    saved.killer_test = Some(name.to_owned());
+                }
+            } else {
+                saved.killer_test = outcome.first_failed.map(str::to_owned);
+            }
+            saved.killer_command = outcome.killer_command;
+            if kills_confirmed {
+                saved.open = false;
+            }
+        },
+        Status::CheckFailed => {
+            saved.killer_test = None;
+            saved.killer_command = None;
+        },
+        status if status.is_open() => {
+            saved.killer_test = None;
+            saved.killer_command = None;
+            saved.open = true;
+        },
+        _ => {},
     }
 }
 
@@ -1819,5 +1875,69 @@ mod tests {
         assert!(blob_bytes(&BTreeMap::new(), "missing").is_err());
         let blobs = BTreeMap::from([("a".to_owned(), b"ok".to_vec())]);
         assert_eq!(blob_bytes(&blobs, "a").ok().as_deref(), Some(&b"ok"[..]));
+    }
+
+    #[test]
+    fn update_saved_mutant_preserves_and_clears_killer_fields() {
+        let base_saved = || SavedMutant {
+            mutant: Mutant {
+                file: "f".into(),
+                search: "a".into(),
+                replace: "b".into(),
+                rationale: String::new(),
+            },
+            open: true,
+            killer_test: Some("t::old".into()),
+            killer_command: Some(1),
+        };
+
+        // Exit-code narrow kill preserves existing killer_test when failed_tests is empty.
+        let mut saved = base_saved();
+        update_saved_mutant(
+            &mut saved,
+            MutantOutcome {
+                status: Status::Killed,
+                first_failed: None,
+                killer_command: Some(0),
+                killed_by_narrow: true,
+            },
+            true,
+        );
+        assert_eq!(saved.killer_test.as_deref(), Some("t::old"));
+        assert_eq!(saved.killer_command, Some(0));
+        assert!(!saved.open);
+
+        // Full test kill with empty failed_tests clears stale killer_test.
+        let mut saved = base_saved();
+        update_saved_mutant(
+            &mut saved,
+            MutantOutcome {
+                status: Status::Killed,
+                first_failed: None,
+                killer_command: Some(0),
+                killed_by_narrow: false,
+            },
+            true,
+        );
+        assert_eq!(saved.killer_test, None);
+        assert_eq!(saved.killer_command, Some(0));
+
+        // Open survivor or CheckFailed clears killer fields.
+        for status in [Status::Survived, Status::CheckFailed] {
+            let mut saved = base_saved();
+            update_saved_mutant(
+                &mut saved,
+                MutantOutcome {
+                    status,
+                    first_failed: None,
+                    killer_command: None,
+                    killed_by_narrow: false,
+                },
+                true,
+            );
+            assert_eq!(saved.killer_test, None);
+            assert_eq!(saved.killer_command, None);
+            assert!(saved.open);
+        }
     }
 }

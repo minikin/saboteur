@@ -61,6 +61,7 @@ Saboteur needs only `git` at run time. Pick the first option that fits:
 
 | Situation | Command |
 | --- | --- |
+| Homebrew (macOS or Linux) | `brew install minikin/tap/saboteur` |
 | `cargo-binstall` installed | `cargo binstall saboteur` |
 | Rust 1.89 or newer | `cargo install saboteur --locked` |
 | Local saboteur checkout | `cargo install --locked --path /path/to/saboteur` |
@@ -79,7 +80,9 @@ Check `saboteur --version` (add `~/.cargo/bin` or `~/.local/bin` to `PATH` if ne
 
 ## Step 2: write `saboteur.toml`
 
-Run the project's tests first and note the exact command and exit codes. Put `saboteur.toml` in the repository root — here for Python with pytest:
+Run `saboteur init --no-baseline` to detect `Cargo.toml`, `package.json`, `pyproject.toml`, or `go.mod` and installed LLM credentials (`claude`, `codex`, or `OPENAI_API_KEY`) and write `saboteur.toml`, then inspect the generated file. Omit `--no-baseline` to run step 4 right away (`saboteur init`).
+
+To write or edit `saboteur.toml` by hand, run the project's tests first and note the exact command and exit codes. Here is an example for Python with pytest:
 
 ```toml
 schema = 1
@@ -90,8 +93,8 @@ ignore = [
 ]
 
 [generator]
-command = ["/usr/bin/env", "saboteur-claude"]
-pass_env = ["HOME", "PATH", "SABOTEUR_MODEL"]
+command = ["/usr/bin/env", "saboteur", "generate", "--provider", "claude"]
+pass_env = ["HOME", "PATH", "USER", "SABOTEUR_MODEL"]
 
 [[target]]
 name = "python"
@@ -127,6 +130,7 @@ test = [
   ["cargo", "nextest", "run", "--workspace", "-E", "test(/^{module}::/)"],
   ["cargo", "nextest", "run", "--workspace"],
 ]
+narrow_test = ["cargo", "nextest", "run", "--workspace", "-E", "test(={test})"]
 evidence = { format = "exit-code", killed = [100], no_tests = [4] }
 ```
 
@@ -136,36 +140,23 @@ Easy to miss:
 
 - Every changed file must match a target's `include` or `ignore`. `*` stops at `/`; `**/` also matches the root.
 - Put test files, lock files, `saboteur.toml`, and folders for new tests in `ignore` — never code that ships.
-- Commands are argv arrays, not shell strings; use `["sh", "-c", "..."]` for pipes or shell variables.
+- Commands are argv arrays, not shell strings; use `["sh", "-c", "..."]` for pipes or shell variables (never pass `{test}` to `sh -c`).
 - `killed` lists only exit codes meaning "a test failed". Leave out `check` only when build failures have a distinct exit code; otherwise broken builds count as kills.
-- `normalize` is optional. Commands in `check`, `test` and `normalize` can use `{file}`, `{dir}`, `{stem}`, `{loader}`, and (in `test`) `{report}`.
+- `normalize` is optional. Commands in `check`, `test` and `normalize` can use `{file}`, `{dir}`, `{stem}`, `{loader}`, and (in `test` and `narrow_test`) `{report}`. `narrow_test` uses `{test}` to run the remembered killer test first on retries.
 - Tests run in a clean clone containing only committed files. Build untracked dependencies with `setup = [{ run = ["npm", "ci"], inputs = ["package-lock.json"] }]`.
 - Python: activate the virtualenv first. With an editable install on a `src/` layout, set `PYTHONPATH = "src"` so tests do not import the unmutated checkout.
 
 ## Step 3: connect the LLM
 
-For Claude Code, save `saboteur-claude` in a folder on `PATH` outside the repository and `chmod +x` it (`claude`, signed in, and `jq` required):
+The built-in generator subcommand calls your provider without external shell scripts or `jq`:
 
-```sh
-#!/bin/sh
-# Generator for the Claude Code CLI. Needs `claude` (signed in) and `jq`.
-# Put it in a folder on PATH, outside the repository that you test.
-set -eu
-# macOS finds the login by user name, and pass_env usually leaves USER out.
-export USER="${USER:-$(id -un)}"
-request=$(cat)
-schema=$(printf '%s' "$request" | jq -c .response_schema)
-answer=$(printf '%s' "$request" | jq -r .prompt |
-  claude -p --model "${SABOTEUR_MODEL:-sonnet}" --safe-mode --tools "" --no-session-persistence \
-    --output-format json --json-schema "$schema") ||
-  { printf '%s\n' "$answer" >&2; exit 1; }
-printf '%s' "$answer" | jq -ce 'if .is_error then empty else .structured_output // empty end' ||
-  { printf '%s\n' "$answer" >&2; exit 1; }
-```
+- Claude Code CLI (default above): `saboteur generate --provider claude` (requires signed-in `claude` on `PATH`, with `pass_env = ["HOME", "PATH", "USER", "SABOTEUR_MODEL"]`)
+- Codex CLI: `saboteur generate --provider codex` (requires `codex` on `PATH`, with `pass_env = ["HOME", "PATH", "USER", "CODEX_HOME", "SABOTEUR_MODEL"]`)
+- OpenAI-compatible HTTP API: `saboteur generate --provider openai` (requires `curl` and `OPENAI_API_KEY`, with `pass_env = ["PATH", "OPENAI_API_KEY", "OPENAI_BASE_URL", "SABOTEUR_MODEL"]`)
 
-For HTTP APIs or other LLMs, see [generators](https://github.com/minikin/saboteur/blob/main/docs/generators.md). Only variables in `pass_env` reach the generator; never write API keys into project files.
+Pass `--model <name>` or set `SABOTEUR_MODEL` to pick a model. For custom `command = [...]` scripts such as [`examples/saboteur-claude`](https://github.com/minikin/saboteur/blob/main/examples/saboteur-claude), see [generators](https://github.com/minikin/saboteur/blob/main/docs/generators.md). Only variables in `pass_env` reach the generator, and never write API keys into project files.
 
-Check: `command -v saboteur-claude claude jq` prints three paths.
+Check: `command -v saboteur claude` (or `codex`, or `curl` with `OPENAI_API_KEY` set).
 
 ## Step 4: baseline, without the LLM
 
