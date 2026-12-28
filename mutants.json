@@ -3,42 +3,298 @@
   "kind": "check",
   "generator": "Sonnet 5.6",
   "files": {
-    "src/engine.rs": {
-      "key": "5958c36f46cedcbf370454ae1c25cf871e0d601ee4adb5ef0a02773e8bf048b8",
+    "src/config.rs": {
+      "key": "1cd96f7203bdbddd63822da1ad1b9d09794aa6561e1141b23f4c2008f6e9caea",
       "mutants": [
         {
-          "file": "src/engine.rs",
-          "search": "        let ids: Vec<&str> = ids.into_iter().collect();",
-          "replace": "        let ids: Vec<&str> = ids.into_iter().skip(1).collect();",
-          "rationale": "Off by one: the first wanted blob id is never read.",
+          "file": "src/config.rs",
+          "search": "if name != \"narrow_test\" && cmd.iter().any(|arg| arg.contains(\"{test}\")) {",
+          "replace": "if name == \"test\" && cmd.iter().any(|arg| arg.contains(\"{test}\")) {",
+          "rationale": "{test} is no longer rejected in setup, check or normalize commands.",
           "open": false
         },
         {
-          "file": "src/engine.rs",
-          "search": "            .then(|| blob_bytes(blobs, &change.old_blob))",
-          "replace": "            .then(|| blob_bytes(blobs, &change.new_blob))",
-          "rationale": "A deleted file looks up the new (null) blob instead of its old content.",
-          "open": false
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "            String::from_utf8(blob_bytes(blobs, blob)?).map_err(|_| diff_failure(path, \"not UTF-8\"))",
-          "replace": "            Ok(String::from_utf8_lossy(&blob_bytes(blobs, blob)?).into_owned())",
-          "rationale": "The UTF-8 validation is lost, so invalid files are silently accepted with replacement characters.",
-          "open": false
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "    blobs\n        .get(id)\n        .cloned()\n        .ok_or_else(|| Failure::new(Stage::Diff, \"cannot read git blobs\").into())",
-          "replace": "    Ok(blobs\n        .get(id)\n        .cloned()\n        .unwrap_or_default())",
-          "rationale": "A missing blob silently becomes empty content instead of failing.",
+          "file": "src/config.rs",
+          "search": "        if matches!(self.evidence, Evidence::JestJson)\n            && !narrow.iter().any(|arg| arg.contains(\"{report}\"))",
+          "replace": "        if matches!(self.evidence, Evidence::JestJson)\n            && !narrow.iter().any(|arg| arg.contains(\"{report}\") || arg.contains(\"{test}\"))",
+          "rationale": "A jest-json narrow_test without {report} is accepted.",
           "open": false
         }
       ]
     },
-    "src/repo.rs": {
-      "key": "0773c93e0003902c7a47e4b5cc09d9b08936b3569b2c6a21dd3f72686a9a6ddf",
+    "src/crew.rs": {
+      "key": "2742c1eb45db7489f4d82acea827553818ef9dfc385899608d54b0504abff23d",
       "mutants": []
+    },
+    "src/engine.rs": {
+      "key": "672bbf00e330b6f6b1686c09844890d0fe5caba6510d1a526e5cbef1ee8d6862",
+      "mutants": [
+        {
+          "file": "src/engine.rs",
+          "search": "                if let Some(name) = outcome.first_failed {\n                    saved.killer_test = Some(name.to_owned());\n                }",
+          "replace": "                saved.killer_test = outcome.first_failed.map(str::to_owned);",
+          "rationale": "A narrow kill without a failed test name erases the remembered killer test.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "            if kills_confirmed {\n                saved.open = false;\n            }",
+          "replace": "            saved.open = false;",
+          "rationale": "An unconfirmed kill settles a survivor.",
+          "open": false
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "                        killed_by_narrow: m.killed_by_narrow,",
+          "replace": "                        killed_by_narrow: false,",
+          "rationale": "The narrow-kill flag is lost when saved mutants are updated, so a nameless narrow kill clears the killer test.",
+          "open": false
+        }
+      ]
+    },
+    "src/generate.rs": {
+      "key": "2ec4154e9067fe6dca10a831339c94e83a280ccbc859b30def4e8642975c6889",
+      "mutants": [
+        {
+          "file": "src/generate.rs",
+          "search": "    if envelope.get(\"is_error\").and_then(Value::as_bool) == Some(true) {",
+          "replace": "    if envelope.get(\"is_error\").and_then(Value::as_bool) == Some(true)\n        && envelope.get(\"structured_output\").is_none()\n    {",
+          "rationale": "An error envelope that also carries structured_output is accepted as success.",
+          "open": false
+        },
+        {
+          "file": "src/generate.rs",
+          "search": "    if response.schema != 1 {\n        return Err(format!(\n            \"unsupported generator response schema {}\",",
+          "replace": "    if response.schema > 1 {\n        return Err(format!(\n            \"unsupported generator response schema {}\",",
+          "rationale": "A provider response with schema 0 is wrongly accepted.",
+          "open": false
+        },
+        {
+          "file": "src/generate.rs",
+          "search": "    let trimmed = raw.trim().trim_end_matches('/');",
+          "replace": "    let trimmed = raw.trim();",
+          "rationale": "A trailing slash in OPENAI_BASE_URL is kept, producing a double slash in the request URL.",
+          "open": false
+        },
+        {
+          "file": "src/generate.rs",
+          "search": "        trimmed.chars().skip(total - TAIL_LIMIT).collect()",
+          "replace": "        trimmed.chars().take(TAIL_LIMIT).collect()",
+          "rationale": "Long subprocess error output is cut to its head instead of its tail.",
+          "open": false
+        },
+        {
+          "file": "src/generate.rs",
+          "search": "    let text = if file_text.trim().is_empty() {",
+          "replace": "    let text = if file_text.is_empty() {",
+          "rationale": "A whitespace-only codex output file no longer falls back to stdout.",
+          "open": false
+        }
+      ]
+    },
+    "src/init.rs": {
+      "key": "69f27d2ae0ccec53ba8a91f57e585e728b5ca2150da3fbe8147fc705dd21963c",
+      "mutants": [
+        {
+          "file": "src/init.rs",
+          "search": "if !force && std::fs::symlink_metadata(path).is_ok() {",
+          "replace": "if !force && std::fs::metadata(path).is_ok() {",
+          "rationale": "A dangling symlink at the output path is no longer treated as an existing file, so it gets overwritten without --force.",
+          "open": false
+        },
+        {
+          "file": "src/init.rs",
+          "search": "is_some_and(|v| !v.to_string_lossy().trim().is_empty()) {",
+          "replace": "is_some_and(|v| !v.to_string_lossy().is_empty()) {",
+          "rationale": "A whitespace-only OPENAI_API_KEY now selects the openai provider instead of failing.",
+          "open": false
+        },
+        {
+          "file": "src/init.rs",
+          "search": ".is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))",
+          "replace": ".is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)",
+          "rationale": "A directory on PATH named like a binary is now detected as an executable.",
+          "open": false
+        },
+        {
+          "file": "src/init.rs",
+          "search": "        Provider::Codex => [\"HOME\", \"PATH\", \"USER\", \"CODEX_HOME\", \"SABOTEUR_MODEL\"]",
+          "replace": "        Provider::Codex => [\"HOME\", \"PATH\", \"USER\", \"SABOTEUR_MODEL\"]",
+          "rationale": "CODEX_HOME is no longer passed through to the codex generator.",
+          "open": false
+        },
+        {
+          "file": "src/init.rs",
+          "search": "let has_ts = repo_dir.join(\"tsconfig.json\").is_file() || has_npm_dep(&pkg, \"typescript\");",
+          "replace": "let has_ts = repo_dir.join(\"tsconfig.json\").is_file();",
+          "rationale": "A project that depends on typescript but has no tsconfig.json is treated as plain JavaScript.",
+          "open": false
+        },
+        {
+          "file": "src/init.rs",
+          "search": "        && fork_base != head_commit\n",
+          "replace": "        && fork_base == head_commit\n",
+          "rationale": "The inverted fork-point condition picks the wrong baseline for feature branches and for the default branch.",
+          "open": false
+        },
+        {
+          "file": "src/init.rs",
+          "search": "            file.persist_noclobber(path).map_err(|e| e.error)?;",
+          "replace": "            file.persist(path).map_err(|e| e.error)?;",
+          "rationale": "An existing config is overwritten even without --force.",
+          "open": false
+        },
+        {
+          "file": "src/init.rs",
+          "search": "    [\"dependencies\", \"devDependencies\"]\n        .iter()\n        .any(",
+          "replace": "    [\"dependencies\"]\n        .iter()\n        .any(",
+          "rationale": "Test runners declared only in devDependencies are no longer detected.",
+          "open": false
+        },
+        {
+          "file": "src/init.rs",
+          "search": "                no_tests: vec![5],",
+          "replace": "                no_tests: Vec::new(),",
+          "rationale": "Pytest exit code 5 (no tests collected) is no longer recognised as meaning no tests.",
+          "open": false
+        },
+        {
+          "file": "src/init.rs",
+          "search": "    let pythonpath = if has_src { \"src\" } else { \".\" };",
+          "replace": "    let pythonpath = \".\";",
+          "rationale": "Projects with a src layout get a PYTHONPATH that does not include src.",
+          "open": false
+        }
+      ]
+    },
+    "src/main.rs": {
+      "key": "16f50fb5d0e7023dfde19c3a5cff7e00a7b4ba64436efa639ea702aa0fdb1fa3",
+      "mutants": [
+        {
+          "file": "src/main.rs",
+          "search": "        .map(|text| text.trim().to_owned())\n        .filter(|text| !text.is_empty())",
+          "replace": "        .filter(|text| !text.is_empty())\n        .map(|text| text.trim().to_owned())",
+          "rationale": "A whitespace-only option passes the emptiness check before trimming and becomes an empty model name.",
+          "open": false
+        },
+        {
+          "file": "src/main.rs",
+          "search": "    let inputs = [plan_path, dismissals, common.config.as_deref()];",
+          "replace": "    let inputs = [plan_path, common.config.as_deref()];",
+          "rationale": "The guard no longer stops --out from naming the dismissals file, so that input gets deleted.",
+          "open": false
+        },
+        {
+          "file": "src/main.rs",
+          "search": "        Command::Advise { common, plan } => run_report(common, Some((Kind::Advise, plan)), None),",
+          "replace": "        Command::Advise { common, plan } => run_report(common, Some((Kind::Check, plan)), None),",
+          "rationale": "The advise command runs as a check, so it can fail a change and mixes up plan kinds.",
+          "open": false
+        }
+      ]
+    },
+    "src/plan.rs": {
+      "key": "6809946dd58aba627e3e564dc7b3a1ec485113f33028856547a7bb909324ef28",
+      "mutants": [
+        {
+          "file": "src/plan.rs",
+          "search": "                known.killer_test = None;\n                known.killer_command = None;",
+          "replace": "                known.killer_command = None;",
+          "rationale": "A known mutant that survived again keeps its stale killer test because the reset step is lost.",
+          "open": false
+        }
+      ]
+    },
+    "src/report.rs": {
+      "key": "f6fd94b681a0da5d12184110e6b3991450ccb185c325977542589c8659bd8fc9",
+      "mutants": []
+    },
+    "src/rust_lang.rs": {
+      "key": "172ec1f1ab054ca4ebd4057f511acfee34ef8f2bdf2b13ee997c68a7bf4a9856",
+      "mutants": [
+        {
+          "file": "src/rust_lang.rs",
+          "search": "    let name = failed.rsplit_once(' ').map_or(failed, |(_, name)| name);",
+          "replace": "    let name = failed.split_once(' ').map_or(failed, |(_, name)| name);",
+          "rationale": "Splitting at the first space instead of the last leaves part of the prefix in the test name when the label has more than one space.",
+          "open": false
+        }
+      ]
+    },
+    "src/worker.rs": {
+      "key": "af8295fc673806cc5fdfb68e6969f6c5a147953db6fe198c262f32e39de8ca51",
+      "mutants": [
+        {
+          "file": "src/worker.rs",
+          "search": "            let Some(argv) = self.render(subject, template, None, None)? else {\n                continue;\n            };\n            let key = (subject.target, argv);\n            if !self.tests.contains_key(&key) {",
+          "replace": "            let Some(argv) = self.render(subject, template, None, None)? else {\n                break;\n            };\n            let key = (subject.target, argv);\n            if !self.tests.contains_key(&key) {",
+          "rationale": "A test command with an unfillable placeholder stops the baseline for all later test commands instead of being skipped.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "            if used_tests.contains(&key) && done.insert(key) {",
+          "replace": "            if used_tests.contains(&key) || done.insert(key) {",
+          "rationale": "Confirmation reruns tests that no kill used, and repeats used ones for every subject.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "        for (path, killer) in used_narrows {\n            if path != &subject.path {",
+          "replace": "        for (path, killer) in used_narrows {\n            if path == &subject.path {",
+          "rationale": "Narrow tests are confirmed with other files' killers and the subject's own killers are skipped.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "            let Some(argv) = self.render(subject, narrow_tpl, None, Some(killer))? else {",
+          "replace": "            let Some(argv) = self.render(subject, narrow_tpl, None, None)? else {",
+          "rationale": "The killer test name is lost when rendering the confirmation key, so narrow tests using {test} are skipped or deduplicated wrongly.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "        if let Some(argv) = self.render(subject, template, None, None)?\n            && done.insert((subject.target, argv))",
+          "replace": "        if let Some(argv) = self.render(subject, template, None, None)?\n            && !done.insert((subject.target, argv))",
+          "rationale": "The clean check is not rerun the first time a check command is seen during confirmation.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "        if self.fails_check(subject, twice, result)? {",
+          "replace": "        if twice && self.fails_check(subject, twice, result)? {",
+          "rationale": "The check is skipped when a second confirming run is not requested, so mutants that fail the check go on to the tests.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "            out_of_time(self.clock.deadline)?;\n            return Ok(None);",
+          "replace": "            out_of_time(self.clock.deadline)?;\n            return Ok(Some(Status::TimedOut));",
+          "rationale": "A narrow test timeout is reported as final instead of falling back to the full test commands.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "            self.run_test_with(subject, template, killer_test, limit, Stage::Baseline)?",
+          "replace": "            self.run_test_with(subject, template, None, limit, Stage::Baseline)?",
+          "rationale": "The clean baseline run drops the killer test, so a narrow command is not verified or timed with the test name it will use.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "    (!value.is_empty() && !value.starts_with('-')).then(|| value.to_owned())",
+          "replace": "    (!value.is_empty()).then(|| value.to_owned())",
+          "rationale": "A test name starting with a dash is accepted and could be read as a command-line option.",
+          "open": false
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "        .chain((0..count).filter(|&i| i != first))",
+          "replace": "        .chain((0..count).filter(|&i| i > first))",
+          "rationale": "Test commands before the remembered one are never run.",
+          "open": false
+        }
+      ]
     }
   }
 }

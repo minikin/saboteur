@@ -17,8 +17,8 @@ mutants_per_call = 5
 max_generator_calls = 12
 
 [generator]
-command = ["/usr/bin/env", "saboteur-claude"] # an absolute path, outside the repository on purpose
-pass_env = ["HOME", "PATH", "SABOTEUR_MODEL"] # it gets no other variable
+command = ["/usr/bin/env", "saboteur", "generate", "--provider", "claude"] # an absolute path, outside the repository on purpose
+pass_env = ["HOME", "PATH", "USER", "SABOTEUR_MODEL"] # it gets no other variable
 timeout_secs = 300
 
 [[target]]                          # the first target that matches a file is used
@@ -31,6 +31,7 @@ check = ["./node_modules/.bin/tsc", "--noEmit"] # optional, drops mutants that d
 check_rejects = 'error TS\d+'       # output that blames the mutant and not the machine
 normalize = ["..."]                 # optional, reads code on stdin and prints it without comments and spacing
 test = [["..."], ["..."]]           # run in order until one fails, see below
+narrow_test = ["..."]               # optional, runs first on retries and CI replays with `{test}`
 evidence = { format = "exit-code", killed = [1], no_tests = [5] }
 prompt_hints = ["One sentence about this code base"]
 tests = ["tests/**/*.ts"]           # only for `advise`: test files it may show to the LLM
@@ -40,6 +41,16 @@ Leave out `check` only when your test runner has its own exit code for code that
 
 In `check`, a mutant counts as killed only when the same `test` command fails twice. If it passes the second time, saboteur goes on with the next command. When no command is left, the mutant survived. A `check` command that rejects a mutant runs twice as well, and a test command that crashes gets a second try. The second run is skipped once a mutant has survived, and in `advise`. `check` does not run again in between, so a test command must work twice after one `check`.
 
-Placeholders in `check`, `test` and `normalize`: `{file}` (relative to `root`), `{dir}` (its folder relative to `root`, or `.` at `root`), `{stem}` (its file name without the extension), `{loader}` (the file extension) and `{report}` (a path for the test report, only in `test`: the JSON file of `jest-json`, or an optional JUnit XML file with `exit-code`). With `language = "rust"` also `{package}`, `{cargo_target}` and `{module}`. `{package}` is an exact Cargo package ID with a path, not a plain name, so use it only as the value of `-p`. `{cargo_target}` is `--lib` or `--bins`.
+When `narrow_test` is set and `mutants.json` remembers `killer_test` from a previous kill, saboteur runs `narrow_test` before `test`. It must include `{test}` (and `{report}` as well when `evidence.format` is `"jest-json"`). Two failures of `narrow_test` kill the mutant without running `test`, and clean confirmation at the end re-runs the used `narrow_test` commands too. If `narrow_test` passes, finds no tests, or cannot expand `{test}`, saboteur falls back to `test`, trying any remembered `killer_command` index first.
+
+`{test}` receives the remembered killer name directly inside `argv` elements with no shell interpolation:
+
+- With `language = "rust"` (`cargo nextest` or `cargo test`), `{test}` is the test path with the binary or file prefix stripped (for example `module::test_name`, suitable for `cargo nextest run --locked -E 'test(={test})'`). Doctest and should-panic labels containing `" - "` are skipped and fall back to `test`.
+- With JUnit XML (`{report}` under `exit-code`), `{test}` is `failed_tests[0]` verbatim (`suite::class::name`, `class::name`, or `name`).
+- With `jest-json`, `{test}` is `failed_tests[0]` verbatim (`suite_name::full_name`).
+
+Never invoke `narrow_test` through a shell such as `["sh", "-c", "... {test} ..."]`. Test names come from runner output or XML reports, so passing `{test}` to a shell risks shell injection or word splitting.
+
+Placeholders in `check`, `test` and `normalize`: `{file}` (relative to `root`), `{dir}` (its folder relative to `root`, or `.` at `root`), `{stem}` (its file name without the extension), `{loader}` (the file extension) and `{report}` (a path for the test report, only in `test` and `narrow_test`: the JSON file of `jest-json`, or an optional JUnit XML file with `exit-code`). With `language = "rust"` also `{package}`, `{cargo_target}` and `{module}`. `{package}` is an exact Cargo package ID with a path, not a plain name, so use it only as the value of `-p`. `{cargo_target}` is `--lib` or `--bins`. `{test}` is only for `narrow_test`.
 
 With `language = "rust"`, saboteur keeps its builds apart from yours. When `CARGO_TARGET_DIR` or the Cargo config in your home folder sends all builds to one folder, a build from your editor could replace a mutant. So saboteur then sets `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` to a folder in its cache. With `--jobs` above 1 it always does, and it also sets `TMPDIR` for every command of a target. Tests that start `target/debug/<program>` do not find the program in that folder. These win over `env`. See [Performance](performance.md).

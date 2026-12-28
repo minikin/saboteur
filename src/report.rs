@@ -70,6 +70,10 @@ pub struct MutantResult {
     pub flaky: bool,
     pub check_ms: u64,
     pub test_ms: u64,
+    #[serde(skip)]
+    pub killer_command: Option<usize>,
+    #[serde(skip)]
+    pub killed_by_narrow: bool,
 }
 
 impl MutantResult {
@@ -89,6 +93,8 @@ impl MutantResult {
             flaky: false,
             check_ms: 0,
             test_ms: 0,
+            killer_command: None,
+            killed_by_narrow: false,
         }
     }
 

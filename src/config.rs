@@ -89,6 +89,8 @@ pub struct Target {
     pub check: Option<Vec<String>>,
     pub check_rejects: Option<Rejects>,
     pub test: Vec<Vec<String>>,
+    #[serde(default)]
+    pub narrow_test: Option<Vec<String>>,
     pub evidence: Evidence,
     /// Test files that `advise` may show to the generator. `check` never reads this.
     pub tests: Option<Vec<Pattern>>,
@@ -238,6 +240,7 @@ impl Target {
         if self.check.is_some() != self.check_rejects.is_some() {
             return Err("check and check_rejects go together".to_owned());
         }
+        self.validate_narrow_test()?;
         match &self.evidence {
             Evidence::JestJson
                 if !self
@@ -258,13 +261,38 @@ impl Target {
         }
     }
 
+    fn validate_narrow_test(&self) -> std::result::Result<(), String> {
+        for (name, cmd) in self.commands() {
+            if name != "narrow_test" && cmd.iter().any(|arg| arg.contains("{test}")) {
+                return Err(format!("{name} cannot use {{test}}; use narrow_test"));
+            }
+        }
+        let Some(narrow) = &self.narrow_test else {
+            return Ok(());
+        };
+        if !narrow.iter().any(|arg| arg.contains("{test}")) {
+            return Err("narrow_test needs {test}".to_owned());
+        }
+        if matches!(self.evidence, Evidence::JestJson)
+            && !narrow.iter().any(|arg| arg.contains("{report}"))
+        {
+            return Err("jest-json narrow_test needs {report}".to_owned());
+        }
+        Ok(())
+    }
+
     /// Every command with its config key.
     fn commands(&self) -> impl Iterator<Item = (&'static str, &Vec<String>)> {
         let setup = self.setup.iter().map(|s| ("setup.run", &s.run));
         let check = self.check.iter().map(|c| ("check", c));
         let normalize = self.normalize.iter().map(|c| ("normalize", c));
         let test = self.test.iter().map(|c| ("test", c));
-        setup.chain(check).chain(normalize).chain(test)
+        let narrow = self.narrow_test.iter().map(|c| ("narrow_test", c));
+        setup
+            .chain(check)
+            .chain(normalize)
+            .chain(test)
+            .chain(narrow)
     }
 
     /// The path relative to the target root, when this target covers it.
@@ -306,6 +334,8 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     const BASE: &str = r#"
@@ -335,6 +365,7 @@ evidence = { format = "exit-code", killed = [1] }
     #[test]
     fn the_example_configs_are_valid() {
         for text in [
+            include_str!("../saboteur.toml"),
             include_str!("../examples/rust.toml"),
             include_str!("../examples/typescript.toml"),
             include_str!("../examples/python.toml"),
@@ -391,6 +422,7 @@ evidence = { format = "exit-code", killed = [1] }
             ),
             ("normalize", "root =", "normalize = []\nroot ="),
             ("test", "[[\"t\"]]", "[[\"t\"], []]"),
+            ("narrow_test", "root =", "narrow_test = []\nroot ="),
         ] {
             let Err(Stop::Usage(message)) = Config::parse(&BASE.replace(from, to)) else {
                 panic!("{to} was accepted");
@@ -399,6 +431,94 @@ evidence = { format = "exit-code", killed = [1] }
                 message.contains(&format!("{key} has an empty command")),
                 "{message}"
             );
+        }
+    }
+
+    #[test]
+    fn narrow_test_requires_test_and_report_when_jest_json() {
+        let valid =
+            Config::parse(&BASE.replace("root =", "narrow_test = [\"t\", \"{test}\"]\nroot ="))
+                .unwrap();
+        assert_eq!(
+            valid.targets[0].narrow_test.as_deref(),
+            Some(&["t".to_owned(), "{test}".to_owned()][..])
+        );
+
+        let Err(Stop::Usage(missing_test)) =
+            Config::parse(&BASE.replace("root =", "narrow_test = [\"t\"]\nroot ="))
+        else {
+            panic!("narrow_test without {{test}} was accepted");
+        };
+        assert!(
+            missing_test.contains("narrow_test needs {test}"),
+            "{missing_test}"
+        );
+
+        let jest_base = BASE
+            .replace("[[\"t\"]]", "[[\"t\", \"{report}\"]]")
+            .replace(
+                "format = \"exit-code\", killed = [1]",
+                "format = \"jest-json\"",
+            );
+        Config::parse(&jest_base.replace(
+            "root =",
+            "narrow_test = [\"t\", \"{test}\", \"{report}\"]\nroot =",
+        ))
+        .unwrap();
+        let Err(Stop::Usage(missing_report)) = Config::parse(
+            &jest_base.replace("root =", "narrow_test = [\"t\", \"{test}\"]\nroot ="),
+        ) else {
+            panic!("jest-json narrow_test without {{report}} was accepted");
+        };
+        assert!(
+            missing_report.contains("jest-json narrow_test needs {report}"),
+            "{missing_report}"
+        );
+        let Err(Stop::Usage(in_test)) =
+            Config::parse(&BASE.replace("test = [[\"t\"]]", "test = [[\"t\", \"{test}\"]]"))
+        else {
+            panic!("test command with {{test}} was accepted");
+        };
+        assert!(in_test.contains("cannot use {test}"), "{in_test}");
+        let Err(Stop::Usage(in_check)) = Config::parse(&BASE.replace(
+            "test = [[\"t\"]]",
+            "check = [\"c\", \"{test}\"]\ncheck_rejects = \"err\"\ntest = [[\"t\"]]",
+        )) else {
+            panic!("check command with {{test}} was accepted");
+        };
+        assert!(in_check.contains("cannot use {test}"), "{in_check}");
+    }
+
+    proptest! {
+        #[test]
+        fn narrow_test_without_test_placeholder_is_always_rejected(
+            args in prop::collection::vec("[a-zA-Z0-9_-]{1,12}", 1..5),
+        ) {
+            let rendered = args
+                .iter()
+                .map(|arg| format!("{arg:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let config = BASE.replace("root =", &format!("narrow_test = [{rendered}]\nroot ="));
+            prop_assert!(matches!(Config::parse(&config), Err(Stop::Usage(_))));
+        }
+
+        #[test]
+        fn narrow_test_with_test_placeholder_parses_for_exit_code(
+            prefix in prop::collection::vec("[a-zA-Z0-9_-]{1,12}", 0..3),
+            suffix in prop::collection::vec("[a-zA-Z0-9_-]{1,12}", 0..3),
+        ) {
+            let mut args = prefix;
+            args.push("run:{test}".to_owned());
+            args.extend(suffix);
+            let rendered = args
+                .iter()
+                .map(|arg| format!("{arg:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let config = BASE.replace("root =", &format!("narrow_test = [{rendered}]\nroot ="));
+            let parsed = Config::parse(&config).unwrap();
+            prop_assert_eq!(parsed.targets[0].narrow_test.as_ref(), Some(&args));
         }
     }
 

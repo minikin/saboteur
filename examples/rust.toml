@@ -3,8 +3,8 @@ schema = 1
 ignore = ["**/tests/**", "**/tests.rs", "**/Cargo.toml", "Cargo.lock", "saboteur.toml", ".gitignore", "**/*.md"]
 
 [generator]
-command = ["/usr/bin/env", "saboteur-claude"]
-pass_env = ["HOME", "PATH", "SABOTEUR_MODEL"]
+command = ["/usr/bin/env", "saboteur", "generate", "--provider", "claude"]
+pass_env = ["HOME", "PATH", "USER", "SABOTEUR_MODEL"]
 
 [[target]]
 name = "rust"
@@ -27,4 +27,6 @@ test = [
   ["cargo", "nextest", "run", "--workspace", "-E", "test(/^{module}::/)"],
   ["cargo", "nextest", "run", "--workspace"],
 ]
+# On retries and CI replays, run the remembered killer test before `test`.
+narrow_test = ["cargo", "nextest", "run", "--workspace", "-E", "test(={test})"]
 evidence = { format = "exit-code", killed = [100], no_tests = [4] }

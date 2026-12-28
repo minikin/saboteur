@@ -91,6 +91,8 @@ pub struct Worker {
     tests: BTreeMap<Key, Duration>,
     /// Test commands that killed or crashed on at least one mutant.
     pub killer_tests: BTreeSet<Key>,
+    /// Narrow killer tests `(subject.path, killer_test)` that killed or crashed on at least one mutant.
+    pub killer_narrows: BTreeSet<(String, String)>,
     /// Targets with a test that ran and passed on the clean code.
     tested: BTreeSet<usize>,
     /// Package and module of each Rust file, read once per clone.
@@ -148,6 +150,7 @@ impl Worker {
             checked: BTreeSet::new(),
             tests: BTreeMap::new(),
             killer_tests: BTreeSet::new(),
+            killer_narrows: BTreeSet::new(),
             tested: BTreeSet::new(),
             cargo_facts: Mutex::new(BTreeMap::new()),
             mutated: None,
@@ -208,7 +211,7 @@ impl Worker {
         let config = Arc::clone(&self.config);
         let target = &config.targets[subject.target];
         if let Some(template) = &target.check
-            && let Some(argv) = self.render(subject, template, None)?
+            && let Some(argv) = self.render(subject, template, None, None)?
             && !self.checked.contains(&(subject.target, argv.clone()))
         {
             self.clean()?;
@@ -221,7 +224,7 @@ impl Worker {
             self.checked.insert((subject.target, argv));
         }
         for template in &target.test {
-            let Some(argv) = self.render(subject, template, None)? else {
+            let Some(argv) = self.render(subject, template, None, None)? else {
                 continue;
             };
             let key = (subject.target, argv);
@@ -273,19 +276,64 @@ impl Worker {
         &self,
         killed: impl Iterator<Item = &'a Subject>,
         used_tests: &BTreeSet<Key>,
+        used_narrows: &BTreeSet<(String, String)>,
     ) -> Result<()> {
         // It repeats part of the baseline, so it gets the baseline's time and not what the mutants left over.
         let limit = Duration::from_secs(self.config.limits.baseline_secs);
         let mut done = BTreeSet::new();
         for subject in killed {
             self.confirm_check(subject, limit, &mut done)?;
-            for template in &self.config.targets[subject.target].test {
-                let Some(argv) = self.render(subject, template, None)? else {
-                    continue;
-                };
-                let key = (subject.target, argv);
-                if used_tests.contains(&key) && done.insert(key) {
-                    self.clean_test(subject, template, limit)?;
+            self.confirm_tests(subject, limit, used_tests, &mut done)?;
+            self.confirm_narrows(subject, limit, used_narrows, &mut done)?;
+        }
+        Ok(())
+    }
+
+    fn confirm_tests(
+        &self,
+        subject: &Subject,
+        limit: Duration,
+        used_tests: &BTreeSet<Key>,
+        done: &mut BTreeSet<Key>,
+    ) -> Result<()> {
+        for template in &self.config.targets[subject.target].test {
+            let Some(argv) = self.render(subject, template, None, None)? else {
+                continue;
+            };
+            let key = (subject.target, argv);
+            if used_tests.contains(&key) && done.insert(key) {
+                self.clean_test_with(subject, template, None, limit)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn confirm_narrows(
+        &self,
+        subject: &Subject,
+        limit: Duration,
+        used_narrows: &BTreeSet<(String, String)>,
+        done: &mut BTreeSet<Key>,
+    ) -> Result<()> {
+        let Some(narrow_tpl) = &self.config.targets[subject.target].narrow_test else {
+            return Ok(());
+        };
+        for (path, killer) in used_narrows {
+            if path != &subject.path {
+                continue;
+            }
+            let Some(argv) = self.render(subject, narrow_tpl, None, Some(killer))? else {
+                continue;
+            };
+            let key = (subject.target, argv);
+            if done.insert(key) {
+                let (_, ran) = self.clean_test_with(subject, narrow_tpl, Some(killer), limit)?;
+                if !ran {
+                    return Err(Failure::new(
+                        Stage::Baseline,
+                        "the clean narrow test ran no tests",
+                    )
+                    .into());
                 }
             }
         }
@@ -301,7 +349,7 @@ impl Worker {
         let Some(template) = &self.config.targets[subject.target].check else {
             return Ok(());
         };
-        if let Some(argv) = self.render(subject, template, None)?
+        if let Some(argv) = self.render(subject, template, None, None)?
             && done.insert((subject.target, argv))
         {
             let why = "the clean check fails after the run";
@@ -331,6 +379,8 @@ impl Worker {
         &mut self,
         subject: &Subject,
         text: &str,
+        killer_test: Option<&str>,
+        killer_command: Option<usize>,
         twice: bool,
         result: &mut MutantResult,
     ) -> Result<()> {
@@ -349,7 +399,7 @@ impl Worker {
             target: subject.target,
             clean_text: subject.head_text.clone(),
         });
-        match self.judge(subject, twice, result) {
+        match self.judge(subject, killer_test, killer_command, twice, result) {
             Ok(status) => {
                 result.status = status;
                 Ok(())
@@ -522,7 +572,7 @@ impl Worker {
             });
         };
         let root = self.workspace.root.join(&target.root);
-        let argv = self.render(subject, template, None)?.ok_or_else(|| {
+        let argv = self.render(subject, template, None, None)?.ok_or_else(|| {
             Failure::new(
                 Stage::Baseline,
                 "normalize uses a placeholder that has no value here",
@@ -573,6 +623,7 @@ impl Worker {
         subject: &Subject,
         template: &[String],
         report: Option<&Path>,
+        killer_test: Option<&str>,
     ) -> Result<Option<Vec<String>>> {
         let target = &self.config.targets[subject.target];
         let uses = |name: &str| template.iter().any(|arg| arg.contains(name));
@@ -596,6 +647,8 @@ impl Worker {
             values.push(("{cargo_target}", Some(facts.target_flag.to_owned())));
             values.push(("{module}", facts.module));
         }
+        // Expand `{test}` last so a killer test name cannot inject other placeholders.
+        values.push(("{test}", narrow_test_value(target, killer_test)));
         let mut argv = template.to_vec();
         for (name, value) in values {
             match value {
@@ -609,17 +662,18 @@ impl Worker {
         Ok(Some(argv))
     }
 
-    fn run_test(
+    fn run_test_with(
         &self,
         subject: &Subject,
         template: &[String],
+        killer_test: Option<&str>,
         limit: Duration,
         stage: Stage,
     ) -> Result<Option<TestRun>> {
         let target = &self.config.targets[subject.target];
         let dir = tempfile::tempdir().map_err(|e| internal("temporary folder", e))?;
         let report = dir.path().join("report.json");
-        let Some(argv) = self.render(subject, template, Some(&report))? else {
+        let Some(argv) = self.render(subject, template, Some(&report), killer_test)? else {
             return Ok(None);
         };
         self.workspace.restore(&self.interrupt)?;
@@ -661,7 +715,7 @@ impl Worker {
         let Some(template) = &target.check else {
             return Ok(None);
         };
-        let argv = self.render(subject, template, None)?.ok_or_else(|| {
+        let argv = self.render(subject, template, None, None)?.ok_or_else(|| {
             Failure::new(
                 Stage::Baseline,
                 "check uses a placeholder that has no value here",
@@ -686,8 +740,18 @@ impl Worker {
         template: &[String],
         limit: Duration,
     ) -> Result<(Duration, bool)> {
+        self.clean_test_with(subject, template, None, limit)
+    }
+
+    fn clean_test_with(
+        &self,
+        subject: &Subject,
+        template: &[String],
+        killer_test: Option<&str>,
+        limit: Duration,
+    ) -> Result<(Duration, bool)> {
         let Some((outcome, mut out, argv)) =
-            self.run_test(subject, template, limit, Stage::Baseline)?
+            self.run_test_with(subject, template, killer_test, limit, Stage::Baseline)?
         else {
             return Ok((Duration::ZERO, false));
         };
@@ -713,21 +777,22 @@ impl Worker {
     /// With `twice`, a failure counts only when the same command fails again. One can be a flaky test, and then the second
     /// run decides: a mutant that passes the tests once got past them. Two failures of different tests can be two flaky
     /// tests, or a runner that stops at the first of many failures. A third run decides, and a test must have failed twice.
-    fn test_mutant(
+    fn test_mutant_with(
         &self,
         subject: &Subject,
         template: &[String],
+        killer_test: Option<&str>,
         twice: bool,
         result: &mut MutantResult,
     ) -> Result<Option<(TestRun, Key)>> {
-        let Some(argv) = self.render(subject, template, None)? else {
+        let Some(argv) = self.render(subject, template, None, killer_test)? else {
             return Ok(None);
         };
         let key = (subject.target, argv);
         let clean = self.tests.get(&key).copied().unwrap_or_default();
         let mut run = || {
             let limit = self.test_limit(clean).min(left(self.clock.deadline));
-            let run = self.run_test(subject, template, limit, Stage::Test)?;
+            let run = self.run_test_with(subject, template, killer_test, limit, Stage::Test)?;
             result.test_ms += run.as_ref().map_or(0, |(_, out, _)| millis(out.elapsed));
             Ok::<_, Stop>(run)
         };
@@ -765,18 +830,77 @@ impl Worker {
     fn judge(
         &mut self,
         subject: &Subject,
+        killer_test: Option<&str>,
+        killer_command: Option<usize>,
+        twice: bool,
+        result: &mut MutantResult,
+    ) -> Result<Status> {
+        if self.fails_check(subject, twice, result)? {
+            return Ok(Status::CheckFailed);
+        }
+        if let Some(status) =
+            self.try_narrow_test(subject, killer_test, killer_command, twice, result)?
+        {
+            return Ok(status);
+        }
+        self.run_full_tests(subject, killer_command, twice, result)
+    }
+
+    fn try_narrow_test(
+        &mut self,
+        subject: &Subject,
+        killer_test: Option<&str>,
+        killer_command: Option<usize>,
+        twice: bool,
+        result: &mut MutantResult,
+    ) -> Result<Option<Status>> {
+        let config = Arc::clone(&self.config);
+        let target = &config.targets[subject.target];
+        let (Some(narrow_tpl), Some(killer)) = (&target.narrow_test, killer_test) else {
+            return Ok(None);
+        };
+        let Some(((outcome, out, _argv), _key)) =
+            self.test_mutant_with(subject, narrow_tpl, Some(killer), twice, result)?
+        else {
+            return Ok(None);
+        };
+        if out.timed_out {
+            out_of_time(self.clock.deadline)?;
+            return Ok(None);
+        }
+        match outcome {
+            Outcome::Failed(names) => {
+                self.killer_narrows
+                    .insert((subject.path.clone(), killer.to_owned()));
+                result.failed_tests = names;
+                result.killed_by_narrow = true;
+                result.killer_command = killer_command.filter(|&i| i < target.test.len());
+                Ok(Some(Status::Killed))
+            },
+            Outcome::Crashed(names) => {
+                self.killer_narrows
+                    .insert((subject.path.clone(), killer.to_owned()));
+                result.failed_tests = names;
+                Ok(Some(Status::CheckFailed))
+            },
+            Outcome::Passed | Outcome::NoTests | Outcome::Unclear(_) => Ok(None),
+        }
+    }
+
+    fn run_full_tests(
+        &mut self,
+        subject: &Subject,
+        killer_command: Option<usize>,
         twice: bool,
         result: &mut MutantResult,
     ) -> Result<Status> {
         let config = Arc::clone(&self.config);
         let target = &config.targets[subject.target];
-        if self.fails_check(subject, twice, result)? {
-            return Ok(Status::CheckFailed);
-        }
+        let order = test_command_order(target.test.len(), killer_command);
         let mut status = Status::NoTests;
-        for template in &target.test {
+        for cmd_idx in order {
             let Some(((outcome, mut out, argv), key)) =
-                self.test_mutant(subject, template, twice, result)?
+                self.test_mutant_with(subject, &target.test[cmd_idx], None, twice, result)?
             else {
                 continue;
             };
@@ -788,6 +912,8 @@ impl Worker {
                 Outcome::Failed(names) => {
                     self.killer_tests.insert(key);
                     result.failed_tests = names;
+                    result.killed_by_narrow = false;
+                    result.killer_command = Some(cmd_idx);
                     return Ok(Status::Killed);
                 },
                 // It never got as far as a test, like code that does not compile.
@@ -843,6 +969,31 @@ impl Worker {
         let why = "the check failed for a reason other than the mutant";
         Err(out.failure(Stage::Check, why, &argv)?.into())
     }
+}
+
+fn narrow_test_value(
+    target: &Target,
+    killer_test: Option<&str>,
+) -> Option<String> {
+    let killer = killer_test?;
+    let value = if target.is_rust() {
+        rust_lang::narrow_test_name(killer)?
+    } else {
+        killer
+    };
+    (!value.is_empty() && !value.starts_with('-')).then(|| value.to_owned())
+}
+
+fn test_command_order(
+    count: usize,
+    remembered: Option<usize>,
+) -> Vec<usize> {
+    let Some(first) = remembered.filter(|&i| i < count) else {
+        return (0..count).collect();
+    };
+    std::iter::once(first)
+        .chain((0..count).filter(|&i| i != first))
+        .collect()
 }
 
 /// What a run says against the mutant: `Killed`, `CheckFailed` or nothing. Both need a second run, because either can
@@ -940,7 +1091,8 @@ fn loader(path: &str) -> &str {
 mod tests {
     use std::time::Duration;
 
-    use super::{file_dir, file_stem, loader, write_as_new};
+    use super::{file_dir, file_stem, loader, narrow_test_value, test_command_order, write_as_new};
+    use crate::config::Config;
 
     #[test]
     fn module_files_use_the_loader_of_their_language() {
@@ -984,5 +1136,41 @@ mod tests {
             let third = write_as_new(&path, "c", step).unwrap();
             assert!(first < second && second < third, "{name}");
         }
+    }
+
+    #[test]
+    fn test_command_order_puts_valid_remembered_command_first() {
+        assert_eq!(test_command_order(3, Some(1)), [1, 0, 2]);
+        assert_eq!(test_command_order(3, Some(0)), [0, 1, 2]);
+        assert_eq!(test_command_order(3, Some(3)), [0, 1, 2]);
+        assert_eq!(test_command_order(3, None), [0, 1, 2]);
+    }
+
+    #[test]
+    fn narrow_test_value_respects_rust_and_non_rust_targets() {
+        let cfg = Config::parse(
+            "schema = 1\n[generator]\ncommand = [\"/bin/gen\"]\n\
+             [[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"src/*.rs\"]\n\
+             test = [[\"t\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n\
+             [[target]]\nname = \"js\"\ninclude = [\"src/*.js\"]\n\
+             test = [[\"t\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+        )
+        .unwrap();
+        let (rust, js) = (&cfg.targets[0], &cfg.targets[1]);
+        assert_eq!(
+            narrow_test_value(rust, Some("pkg::bin tests::a")).as_deref(),
+            Some("tests::a")
+        );
+        assert_eq!(
+            narrow_test_value(rust, Some("src/lib.rs - doc (line 1)")),
+            None
+        );
+        assert_eq!(narrow_test_value(js, Some("--exec")), None);
+        assert_eq!(
+            narrow_test_value(js, Some("suite name::test name")).as_deref(),
+            Some("suite name::test name")
+        );
+        assert_eq!(narrow_test_value(js, Some("")), None);
+        assert_eq!(narrow_test_value(js, None), None);
     }
 }

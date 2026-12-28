@@ -6,8 +6,8 @@ ignore = [
 ]
 
 [generator]
-command = ["/usr/bin/env", "saboteur-claude"]
-pass_env = ["HOME", "PATH", "SABOTEUR_MODEL"]
+command = ["/usr/bin/env", "saboteur", "generate", "--provider", "claude"]
+pass_env = ["HOME", "PATH", "USER", "SABOTEUR_MODEL"]
 
 [[target]]
 name = "web"

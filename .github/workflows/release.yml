@@ -87,3 +87,52 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - run: test "$(saboteur --version)" = "saboteur ${GITHUB_REF_NAME#v}"
+  homebrew:
+    if: github.event_name == 'push'
+    needs: [release, install]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with: { merge-multiple: true }
+      - name: All four archives must be here
+        run: |
+          set -- saboteur-*.tar.gz
+          test $# -eq 4
+          sha256sum saboteur-*.tar.gz > SHA256SUMS
+      - name: Render and check Homebrew formula
+        run: |
+          sh scripts/homebrew-formula.sh "${GITHUB_REF_NAME#v}" SHA256SUMS "$GITHUB_REPOSITORY" > saboteur.rb
+          if command -v ruby >/dev/null 2>&1; then
+            ruby -c saboteur.rb
+          fi
+      - name: Update Homebrew tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set; skipping minikin/tap push"
+            exit 0
+          fi
+          askpass=$(mktemp)
+          trap 'rm -f "$askpass"' EXIT
+          cat <<'EOF' > "$askpass"
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' "x-access-token" ;;
+            *) printf '%s\n' "$TAP_TOKEN" ;;
+          esac
+          EOF
+          chmod 0700 "$askpass"
+          GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 git clone --depth 1 https://github.com/minikin/tap.git tap
+          mkdir -p tap/Formula
+          cp saboteur.rb tap/Formula/saboteur.rb
+          git -C tap config user.name "github-actions[bot]"
+          git -C tap config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C tap add Formula/saboteur.rb
+          if ! git -C tap diff --cached --quiet; then
+            git -C tap commit -m "saboteur ${GITHUB_REF_NAME#v}"
+            GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 git -C tap push origin HEAD
+          fi

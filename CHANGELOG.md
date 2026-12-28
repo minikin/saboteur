@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `narrow_test` target option with `{test}` placeholder and remembered `killer_test` and `killer_command` fields in `mutants.json`, so retries and CI replays run the last killer test first (falling back to `test` on pass or mismatch, and confirming used `narrow_test` commands on clean code).
+- `saboteur generate --provider claude|codex|openai` built-in generator subcommand supporting `--model` and `SABOTEUR_MODEL`, removing the external shell script and `jq` requirement for standard providers.
+- `saboteur init` to detect `Cargo.toml`, `package.json`, `pyproject.toml`, or `go.mod` and installed LLM credentials, write `saboteur.toml`, and run `saboteur baseline` automatically.
+- Homebrew formula generator (`scripts/homebrew-formula.sh`) and release workflow job to publish `minikin/tap` updates for `brew install minikin/tap/saboteur`.
+
+### Changed
+
+- `saboteur.toml` and `examples/rust.toml` configure `narrow_test` for `cargo nextest`, and `examples/*.toml` use `saboteur generate --provider claude` by default.
+
 ## [0.1.1] - 2026-12-27
 
 ### Added
