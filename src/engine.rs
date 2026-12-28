@@ -63,6 +63,8 @@ pub struct Run {
     timing: Timing,
     /// The clean tests still passed after the last kill, so every kill counts.
     kills_confirmed: bool,
+    /// Post-run clean confirmation ran and failed.
+    confirm_failed: bool,
 }
 
 /// What the calls to the generator wait for, and what ends them.
@@ -119,6 +121,7 @@ impl Run {
             tests_shown: None,
             timing: Timing::default(),
             kills_confirmed: false,
+            confirm_failed: false,
         }
     }
 
@@ -312,7 +315,10 @@ impl Run {
         if !self.is_advice() && self.mutants.iter().any(MutantResult::is_open_gap) {
             return Ok(());
         }
-        crew.confirm(&judged)?;
+        if let Err(err) = crew.confirm(&judged) {
+            self.confirm_failed = true;
+            return Err(err);
+        }
         self.kills_confirmed = self.mutants.iter().any(|m| m.status == Status::Killed);
         Ok(())
     }
@@ -465,14 +471,15 @@ impl Run {
             .ok()?
             {
                 Ok((subject, text)) => {
+                    let (killer_test, killer_command) = self.remembered_killer(subject, saved);
                     slots.push((id, None));
                     tasks.push(Task {
                         open: saved.open,
                         dismissed: self.inputs.dismissals.contains_key(&result.id),
                         subject,
                         text,
-                        killer_test: saved.killer_test.clone(),
-                        killer_command: saved.killer_command,
+                        killer_test,
+                        killer_command,
                         result,
                     });
                 },
@@ -1169,6 +1176,8 @@ impl Run {
                 open: false,
                 killer_test: None,
                 killer_command: None,
+                killer_tests_hash: None,
+                rejected_narrow: None,
             });
         }
     }
@@ -1336,6 +1345,8 @@ impl Run {
                         open: false,
                         killer_test: None,
                         killer_command: None,
+                        killer_tests_hash: None,
+                        rejected_narrow: None,
                     })
                     .collect();
                 self.test_mutants(crew, &saved, &mut BTreeMap::new())?;
@@ -1397,14 +1408,15 @@ impl Run {
                     break;
                 },
                 Ok(Ok((subject, text))) => {
+                    let (killer_test, killer_command) = self.remembered_killer(subject, saved);
                     results.push(None);
                     tasks.push(Task {
                         open: saved.open,
                         dismissed: self.inputs.dismissals.contains_key(&result.id),
                         subject,
                         text,
-                        killer_test: saved.killer_test.clone(),
-                        killer_command: saved.killer_command,
+                        killer_test,
+                        killer_command,
                         result,
                     });
                 },
@@ -1457,6 +1469,14 @@ impl Run {
                 )
             })
             .collect();
+        let target_hashes: BTreeMap<&str, String> = self
+            .subjects
+            .iter()
+            .map(|s| {
+                let target = &self.inputs.config.targets[s.target];
+                (s.path.as_str(), target_tests_hash(target))
+            })
+            .collect();
         for saved in self.plan.files.values_mut().flat_map(|f| &mut f.mutants) {
             let outcome = {
                 let Mutant {
@@ -1470,8 +1490,31 @@ impl Run {
                     .copied()
             };
             if let Some(outcome) = outcome {
-                update_saved_mutant(saved, outcome, self.kills_confirmed);
+                let tests_hash = target_hashes
+                    .get(saved.mutant.file.as_str())
+                    .map(String::as_str);
+                let confirm = if self.confirm_failed {
+                    Confirm::Failed
+                } else if self.kills_confirmed {
+                    Confirm::Passed
+                } else {
+                    Confirm::Skipped
+                };
+                update_saved_mutant(saved, outcome, tests_hash, confirm);
             }
+        }
+    }
+
+    fn remembered_killer(
+        &self,
+        subject: usize,
+        saved: &SavedMutant,
+    ) -> (Option<String>, Option<usize>) {
+        let target = &self.inputs.config.targets[self.subjects[subject].target];
+        if saved.killer_tests_hash.as_deref() == Some(target_tests_hash(target).as_str()) {
+            (saved.killer_test.clone(), saved.killer_command)
+        } else {
+            (None, None)
         }
     }
 
@@ -1654,32 +1697,60 @@ struct MutantOutcome<'a> {
     killed_by_narrow: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Confirm {
+    Skipped,
+    Passed,
+    Failed,
+}
+
+fn target_tests_hash(target: &Target) -> String {
+    let bytes = serde_json::to_vec(&target.test).unwrap_or_default();
+    sha256(&[b"tests", &bytes])
+}
+
+fn update_killed(
+    saved: &mut SavedMutant,
+    outcome: MutantOutcome<'_>,
+    tests_hash: Option<&str>,
+    confirm: Confirm,
+) {
+    if outcome.killed_by_narrow && confirm == Confirm::Failed {
+        // The clean code failed it too, so skip this name for narrow_test next time.
+        saved.rejected_narrow = saved
+            .killer_test
+            .take()
+            .or_else(|| outcome.first_failed.map(str::to_owned));
+    } else if outcome.killed_by_narrow {
+        if let Some(name) = outcome.first_failed {
+            saved.killer_test = Some(name.to_owned());
+        }
+    } else if outcome.first_failed.is_some()
+        && outcome.first_failed == saved.rejected_narrow.as_deref()
+    {
+        saved.killer_test = None;
+    } else {
+        saved.killer_test = outcome.first_failed.map(str::to_owned);
+        saved.rejected_narrow = None;
+    }
+    saved.killer_command = outcome.killer_command;
+    saved.killer_tests_hash = tests_hash.map(str::to_owned);
+    if confirm == Confirm::Passed {
+        saved.open = false;
+    }
+}
+
 fn update_saved_mutant(
     saved: &mut SavedMutant,
     outcome: MutantOutcome<'_>,
-    kills_confirmed: bool,
+    tests_hash: Option<&str>,
+    confirm: Confirm,
 ) {
     match outcome.status {
-        Status::Killed => {
-            if outcome.killed_by_narrow {
-                if let Some(name) = outcome.first_failed {
-                    saved.killer_test = Some(name.to_owned());
-                }
-            } else {
-                saved.killer_test = outcome.first_failed.map(str::to_owned);
-            }
-            saved.killer_command = outcome.killer_command;
-            if kills_confirmed {
-                saved.open = false;
-            }
-        },
-        Status::CheckFailed => {
-            saved.killer_test = None;
-            saved.killer_command = None;
-        },
+        Status::Killed => update_killed(saved, outcome, tests_hash, confirm),
+        Status::CheckFailed => saved.clear_killer(),
         status if status.is_open() => {
-            saved.killer_test = None;
-            saved.killer_command = None;
+            saved.clear_killer();
             saved.open = true;
         },
         _ => {},
@@ -1819,11 +1890,11 @@ fn seed_build(
     }
     let (from_arg, to_arg) = (from.display().to_string(), to.display().to_string());
     #[cfg(target_os = "macos")]
-    let argv = ["cp".to_owned(), "-Rc".to_owned(), from_arg, to_arg];
+    let argv = ["cp".to_owned(), "-Rcp".to_owned(), from_arg, to_arg];
     #[cfg(not(target_os = "macos"))]
     let argv = [
         "cp".to_owned(),
-        "-R".to_owned(),
+        "-Rp".to_owned(),
         "--reflink=auto".to_owned(),
         from_arg,
         to_arg,
@@ -1855,11 +1926,26 @@ mod tests {
         assert!(!to.exists());
 
         std::fs::create_dir_all(from.join("deps")).unwrap();
-        std::fs::write(from.join("deps/a.rlib"), "compiled").unwrap();
+        let src_file = from.join("deps/a.rlib");
+        std::fs::write(&src_file, "compiled").unwrap();
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&src_file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         seed_build(&from, &to, Duration::from_secs(5), &interrupt);
         assert_eq!(
             std::fs::read_to_string(to.join("deps/a.rlib")).unwrap(),
             "compiled"
+        );
+        assert_eq!(
+            std::fs::metadata(to.join("deps/a.rlib"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            old
         );
 
         std::fs::write(from.join("deps/a.rlib"), "changed").unwrap();
@@ -1889,6 +1975,8 @@ mod tests {
             open: true,
             killer_test: Some("t::old".into()),
             killer_command: Some(1),
+            killer_tests_hash: Some("old-hash".into()),
+            rejected_narrow: None,
         };
 
         // Exit-code narrow kill preserves existing killer_test when failed_tests is empty.
@@ -1901,11 +1989,30 @@ mod tests {
                 killer_command: Some(0),
                 killed_by_narrow: true,
             },
-            true,
+            Some("new-hash"),
+            Confirm::Passed,
         );
         assert_eq!(saved.killer_test.as_deref(), Some("t::old"));
         assert_eq!(saved.killer_command, Some(0));
+        assert_eq!(saved.killer_tests_hash.as_deref(), Some("new-hash"));
         assert!(!saved.open);
+
+        // Skipped confirmation (e.g. another mutant survived) keeps narrow killer memory intact.
+        let mut saved = base_saved();
+        update_saved_mutant(
+            &mut saved,
+            MutantOutcome {
+                status: Status::Killed,
+                first_failed: Some("t::old"),
+                killer_command: Some(1),
+                killed_by_narrow: true,
+            },
+            Some("new-hash"),
+            Confirm::Skipped,
+        );
+        assert_eq!(saved.killer_test.as_deref(), Some("t::old"));
+        assert_eq!(saved.rejected_narrow, None);
+        assert!(saved.open);
 
         // Full test kill with empty failed_tests clears stale killer_test.
         let mut saved = base_saved();
@@ -1917,10 +2024,12 @@ mod tests {
                 killer_command: Some(0),
                 killed_by_narrow: false,
             },
-            true,
+            Some("new-hash"),
+            Confirm::Passed,
         );
         assert_eq!(saved.killer_test, None);
         assert_eq!(saved.killer_command, Some(0));
+        assert_eq!(saved.killer_tests_hash.as_deref(), Some("new-hash"));
 
         // Open survivor or CheckFailed clears killer fields.
         for status in [Status::Survived, Status::CheckFailed] {
@@ -1933,11 +2042,80 @@ mod tests {
                     killer_command: None,
                     killed_by_narrow: false,
                 },
-                true,
+                Some("new-hash"),
+                Confirm::Passed,
             );
             assert_eq!(saved.killer_test, None);
             assert_eq!(saved.killer_command, None);
+            assert_eq!(saved.killer_tests_hash, None);
+            assert_eq!(saved.rejected_narrow, None);
             assert!(saved.open);
         }
+    }
+
+    #[test]
+    fn update_saved_mutant_rejects_failed_narrow_name_until_renamed() {
+        let mut saved = SavedMutant {
+            mutant: Mutant {
+                file: "f".into(),
+                search: "a".into(),
+                replace: "b".into(),
+                rationale: String::new(),
+            },
+            open: true,
+            killer_test: Some("t::old".into()),
+            killer_command: Some(1),
+            killer_tests_hash: Some("old-hash".into()),
+            rejected_narrow: None,
+        };
+
+        // Failed confirmation on a narrow kill clears killer_test, records rejected_narrow, and keeps killer_command.
+        update_saved_mutant(
+            &mut saved,
+            MutantOutcome {
+                status: Status::Killed,
+                first_failed: Some("t::old"),
+                killer_command: Some(0),
+                killed_by_narrow: true,
+            },
+            Some("new-hash"),
+            Confirm::Failed,
+        );
+        assert_eq!(saved.killer_test, None);
+        assert_eq!(saved.rejected_narrow.as_deref(), Some("t::old"));
+        assert_eq!(saved.killer_command, Some(0));
+        assert_eq!(saved.killer_tests_hash.as_deref(), Some("new-hash"));
+        assert!(saved.open);
+
+        // Next full-test kill with the same rejected name does not re-arm killer_test.
+        update_saved_mutant(
+            &mut saved,
+            MutantOutcome {
+                status: Status::Killed,
+                first_failed: Some("t::old"),
+                killer_command: Some(0),
+                killed_by_narrow: false,
+            },
+            Some("new-hash"),
+            Confirm::Passed,
+        );
+        assert_eq!(saved.killer_test, None);
+        assert_eq!(saved.rejected_narrow.as_deref(), Some("t::old"));
+        assert!(!saved.open);
+
+        // A renamed test replaces the rejected name and re-enables narrow_test.
+        update_saved_mutant(
+            &mut saved,
+            MutantOutcome {
+                status: Status::Killed,
+                first_failed: Some("t::renamed"),
+                killer_command: Some(0),
+                killed_by_narrow: false,
+            },
+            Some("new-hash"),
+            Confirm::Passed,
+        );
+        assert_eq!(saved.killer_test.as_deref(), Some("t::renamed"));
+        assert_eq!(saved.rejected_narrow, None);
     }
 }
