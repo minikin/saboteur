@@ -6393,3 +6393,141 @@ fn narrow_test_timeout_falls_back_to_full_test_list() {
         "{report:#}"
     );
 }
+
+#[test]
+fn parallel_confirmation_runs_unused_test_commands_to_catch_clashes() {
+    let lab = Lab::new();
+    let clash = lab.path("clash");
+    let first = lab.path("first.sh");
+    let second = lab.path("second.sh");
+    // first.sh kills mutants and leaves a lasting marker; second.sh fails if the marker exists.
+    fs::write(
+        &first,
+        format!("sh test.sh || {{ touch '{}'; exit 1; }}\n", clash.display()),
+    )
+    .unwrap();
+    fs::write(
+        &second,
+        format!("if [ -f '{}' ]; then exit 1; fi\n", clash.display()),
+    )
+    .unwrap();
+    let cfg = lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        &format!(
+            "test = [[\"sh\", \"{}\"], [\"sh\", \"{}\"]]",
+            first.display(),
+            second.display()
+        ),
+    );
+    let mut cmd = lab.command("check");
+    cmd.args(["--config"]).arg(&cfg).args(["--jobs", "2"]);
+    let (code, _, _) = output(cmd);
+    let report: Value =
+        serde_json::from_slice(&fs::read(lab.path("report.json")).unwrap()).unwrap();
+    // Pre-run baseline passes on both workers, first.sh kills every mutant so second.sh is unused,
+    // and post-run confirmation with --jobs 2 must still run second.sh and block on the clash.
+    assert_eq!(
+        (code, &report["verdict"]),
+        (4, &json!("BLOCKED")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn unconfirmed_narrow_test_clears_remembered_killer_for_next_run() {
+    let lab = Lab::new();
+    let cfg_full = lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        "test = [[\"sh\", \"-c\", \"sh test.sh || { echo '<testsuite><testcase name=\\\"t\\\"><failure/></testcase></testsuite>' > {report}; exit 1; }\"]]",
+    );
+    assert_eq!(lab.check_with(&cfg_full).0, 0);
+
+    // Narrow test always fails (even on clean code), simulating a renamed or non-standalone test.
+    let broken = lab.path("broken_narrow.sh");
+    fs::write(&broken, "exit 1\n").unwrap();
+    let cfg_narrow = fs::read_to_string(&cfg_full).unwrap().replace(
+        "evidence =",
+        &format!(
+            "narrow_test = [\"sh\", \"{}\", \"{{test}}\"]\nevidence =",
+            broken.display()
+        ),
+    );
+    let narrow_path = lab.path("broken_narrow.toml");
+    fs::write(&narrow_path, cfg_narrow).unwrap();
+
+    // First run with the broken narrow test blocks on clean confirmation and clears killer_test.
+    let (code1, report1) = lab.check_with(&narrow_path);
+    assert_eq!(
+        (code1, &report1["verdict"]),
+        (4, &json!("BLOCKED")),
+        "{report1:#}"
+    );
+    let plan_after_block: Value =
+        serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+    for entry in plan_after_block["files"]["src/limit.sh"]["mutants"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(entry.get("killer_test"), None);
+    }
+
+    // Second run recovers automatically by falling back to `test`.
+    let (code2, report2) = lab.check_with(&narrow_path);
+    assert_eq!(
+        (code2, &report2["verdict"], &report2["counts"]["killed"]),
+        (0, &json!("PASS"), &json!(2)),
+        "{report2:#}"
+    );
+
+    // Third run still passes instead of re-arming the same failing narrow test name.
+    let (code3, report3) = lab.check_with(&narrow_path);
+    assert_eq!(
+        (code3, &report3["verdict"], &report3["counts"]["killed"]),
+        (0, &json!("PASS"), &json!(2)),
+        "{report3:#}"
+    );
+}
+
+#[test]
+fn dropping_a_test_command_invalidates_remembered_killer_test() {
+    let lab = Lab::new();
+    let slow = lab.path("slow.sh");
+    let fast = lab.path("fast.sh");
+    fs::write(&fast, "exit 0\n").unwrap();
+    fs::write(
+        &slow,
+        "sh test.sh || { echo '<testsuite><testcase name=\"slow_one\"><failure/></testcase></testsuite>' > \"$1\"; exit 1; }\n",
+    )
+    .unwrap();
+    let cfg_both = lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        &format!(
+            "test = [[\"sh\", \"{}\"], [\"sh\", \"{}\", \"{{report}}\"]]\nnarrow_test = [\"sh\", \"{}\", \"{{report}}\", \"{{test}}\"]",
+            fast.display(),
+            slow.display(),
+            slow.display()
+        ),
+    );
+    let (code1, report1) = lab.check_with(&cfg_both);
+    assert_eq!(
+        (code1, &report1["verdict"]),
+        (0, &json!("PASS")),
+        "{report1:#}"
+    );
+
+    // Drop slow.sh from `test` while leaving narrow_test pointing at slow.sh.
+    let cfg_fast_only = lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        &format!(
+            "test = [[\"sh\", \"{}\"]]\nnarrow_test = [\"sh\", \"{}\", \"{{report}}\", \"{{test}}\"]",
+            fast.display(),
+            slow.display()
+        ),
+    );
+    let (code2, report2) = lab.check_with(&cfg_fast_only);
+    assert_eq!(
+        (code2, &report2["verdict"], &report2["counts"]["survived"]),
+        (1, &json!("SURVIVORS"), &json!(2)),
+        "{report2:#}"
+    );
+}

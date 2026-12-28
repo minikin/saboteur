@@ -608,6 +608,16 @@ const SETUP_EXCLUDE: &[u8] = b"# saboteur setup\n";
 const INLINE_SETUP_EXCLUDE: &[u8] = b"\n# saboteur setup\n";
 
 impl Workspace {
+    #[cfg(test)]
+    pub fn dummy(root: PathBuf) -> Self {
+        Self {
+            state: root.join("state"),
+            build: root.join("build"),
+            root,
+            dirty: AtomicBool::new(false),
+        }
+    }
+
     pub fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::Relaxed);
     }

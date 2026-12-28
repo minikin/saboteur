@@ -43,6 +43,19 @@ pub struct SavedMutant {
     pub killer_test: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub killer_command: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killer_tests_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejected_narrow: Option<String>,
+}
+
+impl SavedMutant {
+    pub fn clear_killer(&mut self) {
+        self.killer_test = None;
+        self.killer_command = None;
+        self.killer_tests_hash = None;
+        self.rejected_narrow = None;
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -65,11 +78,9 @@ impl SavedFile {
                 .find(|m| m.mutant.is_same_edit(&saved.mutant))
             {
                 known.open = true;
-                known.killer_test = None;
-                known.killer_command = None;
+                known.clear_killer();
             } else {
-                saved.killer_test = None;
-                saved.killer_command = None;
+                saved.clear_killer();
                 self.mutants.push(saved);
             }
         }
@@ -434,6 +445,8 @@ mod tests {
             open,
             killer_test: Some("t::a".into()),
             killer_command: Some(0),
+            killer_tests_hash: Some("h".into()),
+            rejected_narrow: Some("t::bad".into()),
         };
         for (first, second) in [(false, true), (true, false)] {
             let mut file = SavedFile::default();
@@ -443,6 +456,8 @@ mod tests {
             assert_eq!(open, [true]);
             assert_eq!(file.mutants[0].killer_test, None);
             assert_eq!(file.mutants[0].killer_command, None);
+            assert_eq!(file.mutants[0].killer_tests_hash, None);
+            assert_eq!(file.mutants[0].rejected_narrow, None);
         }
     }
 
@@ -570,16 +585,22 @@ mod tests {
             open in any::<bool>(),
             killer_test in prop::option::of(".*"),
             killer_command in prop::option::of(0usize..16),
+            killer_tests_hash in prop::option::of("[0-9a-f]{8}"),
+            rejected_narrow in prop::option::of(".*"),
         ) {
             let saved = SavedMutant {
                 mutant: Mutant { file, search, replace, rationale },
                 open,
                 killer_test,
                 killer_command,
+                killer_tests_hash,
+                rejected_narrow,
             };
             let json = serde_json::to_string(&saved).unwrap();
             prop_assert_eq!(json.contains("\"killer_test\""), saved.killer_test.is_some());
             prop_assert_eq!(json.contains("\"killer_command\""), saved.killer_command.is_some());
+            prop_assert_eq!(json.contains("\"killer_tests_hash\""), saved.killer_tests_hash.is_some());
+            prop_assert_eq!(json.contains("\"rejected_narrow\""), saved.rejected_narrow.is_some());
             let decoded: SavedMutant = serde_json::from_str(&json).unwrap();
             prop_assert_eq!(decoded, saved);
         }

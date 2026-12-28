@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+### Fixed
+
+- Preserve file timestamps when seeding parallel Rust build folders (`cp -Rcp` on macOS, `cp -Rp --reflink=auto` on Linux), so Cargo does not treat a stale build as fresh when `--jobs` increases on an existing cache.
+- Re-run all `test` commands during post-run clean confirmation when `--jobs` is above 1, so lasting interference between parallel jobs is caught instead of counting as a kill.
+- Clear remembered `killer_test` (and avoid re-saving that same failing narrow name) when a narrow kill fails clean confirmation, so a renamed or order-dependent test does not block later runs.
+- Record a hash of `target.test` (`killer_tests_hash`) beside `killer_test` in `mutants.json` and ignore stale killer memory when `test` changes in `saboteur.toml`.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added
@@ -64,6 +73,7 @@ Saboteur and cargo-crap are required checks on its own pull requests.
 - The Rust example sets `--cap-lints=warn`, so a denied warning does not reject a mutant. This replaces the `rustflags` of your Cargo config.
 - The Rust example builds each mutant once, for the check and for both test commands.
 
-[Unreleased]: https://github.com/minikin/saboteur/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/minikin/saboteur/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/minikin/saboteur/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/minikin/saboteur/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/minikin/saboteur/releases/tag/v0.1.0

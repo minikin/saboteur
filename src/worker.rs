@@ -248,14 +248,23 @@ impl Worker {
         self.tested.contains(&target)
     }
 
-    /// How long the clean tests of `used_tests` took together.
+    fn must_confirm(
+        &self,
+        key: &Key,
+        used_tests: &BTreeSet<Key>,
+    ) -> bool {
+        // In parallel runs, confirm every `test` command so lasting clashes between jobs surface.
+        self.alone.is_some() || used_tests.contains(key)
+    }
+
+    /// How long the clean tests that need confirmation took together.
     pub fn clean_time(
         &self,
         used_tests: &BTreeSet<Key>,
     ) -> Duration {
         self.tests
             .iter()
-            .filter(|(key, _)| used_tests.contains(*key))
+            .filter(|(key, _)| self.must_confirm(key, used_tests))
             .map(|(_, elapsed)| *elapsed)
             .sum()
     }
@@ -301,7 +310,7 @@ impl Worker {
                 continue;
             };
             let key = (subject.target, argv);
-            if used_tests.contains(&key) && done.insert(key) {
+            if self.must_confirm(&key, used_tests) && done.insert(key) {
                 self.clean_test_with(subject, template, None, limit)?;
             }
         }
@@ -1172,5 +1181,50 @@ mod tests {
         );
         assert_eq!(narrow_test_value(js, Some("")), None);
         assert_eq!(narrow_test_value(js, None), None);
+    }
+
+    #[test]
+    fn clean_time_sums_all_tests_in_parallel_mode_and_only_used_when_alone() {
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        use super::{Clock, Worker};
+        use crate::exec::Interrupt;
+        use crate::repo::Workspace;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(
+            Config::parse(
+                "schema = 1\n[generator]\ncommand = [\"/bin/gen\"]\n\
+                 [[target]]\nname = \"sh\"\ninclude = [\"src/*.sh\"]\n\
+                 test = [[\"a\"], [\"b\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+            )
+            .unwrap(),
+        );
+        let k1 = (0, vec!["a".to_owned()]);
+        let k2 = (0, vec!["b".to_owned()]);
+        let used = BTreeSet::from([k1.clone()]);
+        let clock = Clock {
+            baseline_left: Duration::from_secs(10),
+            baseline_spent: Duration::ZERO,
+            deadline: Instant::now() + Duration::from_secs(60),
+        };
+        for (has_neighbours, expected) in [
+            (false, Duration::from_secs(2)),
+            (true, Duration::from_secs(7)),
+        ] {
+            let mut worker = Worker::new(
+                Arc::clone(&cfg),
+                Interrupt::default(),
+                Workspace::dummy(dir.path().to_owned()),
+                clock,
+                has_neighbours,
+            )
+            .unwrap();
+            worker.tests.insert(k1.clone(), Duration::from_secs(2));
+            worker.tests.insert(k2.clone(), Duration::from_secs(5));
+            assert_eq!(worker.clean_time(&used), expected);
+        }
     }
 }
