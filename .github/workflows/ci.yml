@@ -23,11 +23,11 @@ jobs:
       # A failure on one system must not hide the result on the other.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     env:
       # The macOS machine is slow, and some tests have a time limit. There, nextest runs one test per core.
-      NEXTEST_TEST_THREADS: ${{ matrix.os == 'macos-latest' && 'num-cpus' || 8 }}
+      NEXTEST_TEST_THREADS: ${{ matrix.os == 'macos-26-intel' && 'num-cpus' || 8 }}
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
