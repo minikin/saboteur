@@ -177,7 +177,7 @@ Why cargo-mutants? Most projects of saboteur's author are in Rust, and [cargo-mu
 
 | All ten changes together | cargo-mutants | saboteur | With saboteur |
 | --- | ---: | ---: | ---: |
-| Wall time (10 real PRs, cold build) | 40 min | 16 min | **59% less time** |
+| Wall time (10 real PRs, cold build) | 40 min | 16 min | **59% less time (2.4x faster)** |
 | Mutants built and tested | 276 | 49 | **82% fewer builds** |
 | Survivors you have to inspect | 48 | 20 | **58% fewer to read** |
 | Noise (harmless or duplicate survivors) | 28 | 4 | **86% less noise** |
@@ -195,19 +195,19 @@ Per-change breakdown, most time saved first:
 
 <!-- bench:time -->
 
-| Change | cargo-mutants | saboteur | Time saved | Mutants | Gaps: saboteur / rules |
+| Change | cargo-mutants | saboteur | Time saved | Speedup | Uncaught bugs (saboteur / cargo-mutants) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 534 s | 112 s | 79% | 35 → 5 | 0 / 1 |
-| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 550 s | 156 s | 72% | 32 → 5 | 1.7 / 3 |
-| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 209 s | 65 s | 69% | 34 → 5 | 2 / 4 |
-| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 239 s | 78 s | 67% | 37 → 5 | 0 / 0 |
-| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 139 s | 66 s | 52% | 22 → 4 | 0.3 / 1 |
-| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 199 s | 96 s | 52% | 35 → 5 | 0 / 1 |
-| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 60 s | 31 s | 48% | 33 → 5 | 2.7 / 6 |
-| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 171 s | 111 s | 35% | 22 → 5 | 2 / 2 |
-| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 140 s | 96 s | 31% | 14 → 5 | 4.3 / 1 |
-| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 145 s | 169 s | -17% | 12 → 5 | 3 / 1 |
-| **All ten** | **2386 s** | **980 s** | **59%** | **276 → 49** | **16 / 20** |
+| [itertools 6c2e8f6](https://github.com/rust-itertools/itertools/commit/6c2e8f611d1d75ca4033dae2bc64ade8c1ac05e1) | 534 s | 112 s | 79% | 4.8x | 0 / 1 |
+| [bat 9ad18d4](https://github.com/sharkdp/bat/commit/9ad18d4a0f4d0eff2dbec67a1254be5fd50a8032) | 550 s | 156 s | 72% | 3.5x | 1.7 / 3 |
+| [ripgrep 109c400](https://github.com/BurntSushi/ripgrep/commit/109c400704e514fdc5cd951011b7354f3ef528a1) | 209 s | 65 s | 69% | 3.2x | 2 / 4 |
+| [toml ab695e6](https://github.com/toml-rs/toml/commit/ab695e6bab7e16fabb89f9624153b3d83ba361e1) | 239 s | 78 s | 67% | 3.0x | 0 / 0 |
+| [toml 85761c4](https://github.com/toml-rs/toml/commit/85761c401d750cc8341f1de7d37e9f553091e8db) | 139 s | 66 s | 52% | 2.1x | 0.3 / 1 |
+| [ripgrep 3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 199 s | 96 s | 52% | 2.1x | 0 / 1 |
+| [zoxide c479cc8](https://github.com/ajeetdsouza/zoxide/commit/c479cc829442f9487170c19ef8b8a73c9a781b0c) | 60 s | 31 s | 48% | 1.9x | 2.7 / 6 |
+| [ripgrep 76b7708](https://github.com/BurntSushi/ripgrep/commit/76b7708a797f84a9c8c781854358dadd08ad536b) | 171 s | 111 s | 35% | 1.5x | 2 / 2 |
+| [eza 42ffb5f](https://github.com/eza-community/eza/commit/42ffb5f583579d06ffe25dcc096306164431c550) | 140 s | 96 s | 31% | 1.5x | 4.3 / 1 |
+| [bat 6822c4b](https://github.com/sharkdp/bat/commit/6822c4b22e8fda8008b1ef23a820de6e846047f6) | 145 s | 169 s | -17% | 0.9x | 3 / 1 |
+| **All ten** | **2386 s** | **980 s** | **59%** | **2.4x** | **16 / 20** |
 
 <!-- /bench:time -->
 

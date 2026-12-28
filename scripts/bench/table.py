@@ -81,6 +81,9 @@ def build(changes):
     def less(ours_val, theirs_val):
         return f"{1 - ours_val / theirs_val:.0%}"
 
+    def speedup(ours_val, theirs_val):
+        return f"{theirs_val / ours_val:.1f}x"
+
     def minutes(sums):
         return f"{sums['secs'] / 60:.0f} min"
 
@@ -90,7 +93,7 @@ def build(changes):
             "Wall time (10 real PRs, cold build)",
             minutes(theirs),
             minutes(ours),
-            f"**{less(ours['secs'], theirs['secs'])} less time**",
+            f"**{less(ours['secs'], theirs['secs'])} less time ({speedup(ours['secs'], theirs['secs'])} faster)**",
         ],
         [
             "Mutants built and tested",
@@ -126,13 +129,13 @@ def build(changes):
     times = [
         [
             *row,
-            f"{number(t['mutants'])} → {number(o['mutants'])}",
+            speedup(o["secs"], t["secs"]),
             f"{number(o['gaps'])} / {number(t['gaps'])}",
         ]
         for row, (_, o, t) in zip(base_times[:-1], by_time)
     ] + [[
         *base_times[-1],
-        f"**{number(theirs['mutants'])} → {number(ours['mutants'])}**",
+        f"**{speedup(ours['secs'], theirs['secs'])}**",
         f"**{number(ours['gaps'])} / {number(theirs['gaps'])}**",
     ]]
 
@@ -150,7 +153,10 @@ def build(changes):
 
     return {
         "overview": table(["All ten changes together", "cargo-mutants", "saboteur", "With saboteur"], overview),
-        "time": table(["Change", "cargo-mutants", "saboteur", "Time saved", "Mutants", "Gaps: saboteur / rules"], times),
+        "time": table(
+            ["Change", "cargo-mutants", "saboteur", "Time saved", "Speedup", "Uncaught bugs (saboteur / cargo-mutants)"],
+            times,
+        ),
         "wait": table(["Change", "cargo-mutants", "saboteur", "Time saved", "saboteur, LLM takes 60 s", "Time saved"], waited),
         "summary": table([*header("Survivors to read", "Real gaps"), "Gaps rules missed"], summary_rows),
         "mutants": table(header("Mutants", "Survivors", "Real survivors"), rows(["mutants", "survivors", "real"])),

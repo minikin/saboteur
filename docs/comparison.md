@@ -10,7 +10,7 @@ Why cargo-mutants? Most projects of the author are in Rust, and cargo-mutants wo
 
 | All ten changes together | cargo-mutants | saboteur | With saboteur |
 | --- | ---: | ---: | ---: |
-| Wall time (10 real PRs, cold build) | 40 min | 16 min | **59% less time** |
+| Wall time (10 real PRs, cold build) | 40 min | 16 min | **59% less time (2.4x faster)** |
 | Mutants built and tested | 276 | 49 | **82% fewer builds** |
 | Survivors you have to inspect | 48 | 20 | **58% fewer to read** |
 | Noise (harmless or duplicate survivors) | 28 | 4 | **86% less noise** |
