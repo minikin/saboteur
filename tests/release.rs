@@ -180,7 +180,7 @@ fn release_workflow_parses_as_yaml_and_preserves_jobs() -> TestResult {
         "ruby -c saboteur.rb",
         "secrets.HOMEBREW_TAP_TOKEN",
         "GIT_ASKPASS",
-        "https://github.com/minikin/tap.git",
+        "https://github.com/minikin/homebrew-tap.git",
         "Formula/saboteur.rb",
         "diff --cached --quiet",
         "::warning::HOMEBREW_TAP_TOKEN is not set",
