@@ -5087,6 +5087,32 @@ fn a_survivor_moves_only_to_changed_lines() {
     );
 }
 
+#[test]
+fn a_survivor_with_new_spacing_moves_only_to_changed_lines() {
+    let lab = Lab::new();
+    let other = HEAD.replace("-lt 3", "-lt  3");
+    git(&lab.repo(), &["checkout", "-q", "main~1"]);
+    lab.change(&[("src/other.sh", &other)]);
+    git(&lab.repo(), &["checkout", "-qB", "main"]);
+    lab.write("src/limit.sh", HEAD);
+    lab.write("src/other.sh", &format!("{other}echo 1 >/dev/null\n"));
+    lab.write("test.sh", TEST);
+    lab.commit();
+    lab.generator(&answer(&[mutant(SURVIVOR[0], SURVIVOR[1])]));
+    assert_eq!(lab.check().0, 1);
+    lab.change(&[("src/limit.sh", &HEAD.replace("-lt 3", "-lt \"3\""))]);
+    lab.generator(&answer(&[
+        mutant("-lt \"3\"", "-le \"3\""),
+        mutant("-lt \"3\"", "-lt \"2\""),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(
+        report["plan"]["outdated_survivors"][0]["replace"],
+        SURVIVOR[1]
+    );
+}
+
 /// The old file has an answer, the new one does not. The survivor must not get lost between them.
 #[test]
 fn a_moved_survivor_stays_when_the_call_for_the_new_file_fails() {

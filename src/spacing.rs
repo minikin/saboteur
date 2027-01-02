@@ -107,11 +107,10 @@ pub fn respace(
         Dense::new(&mutant.replace),
         Dense::new(text),
     );
-    let (before, after) = shared(&old, &new);
-    // An edit of whitespace alone has no place to hold on to.
-    if old.len() == 0 || before == old.len() && before == new.len() {
+    if old.len() == 0 {
         return None;
     }
+    let (before, after) = shared(&old, &new);
     let from = find(&file, &old, hidden)?;
     let search = &text[file.start(from)..file.end(from + old.len() - 1)];
     let here = Dense::new(search);
@@ -121,6 +120,7 @@ pub fn respace(
         replace,
         ..mutant.clone()
     };
+    // An edit of whitespace alone ends up here as an edit that changes nothing.
     plan::apply(&respaced, text, hidden).ok()?;
     Some(respaced)
 }
