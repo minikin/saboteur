@@ -88,6 +88,8 @@ pub struct Run {
     confirm_failed: bool,
     /// With `Phase::Plan`, the usable mutants of each target.
     usable: BTreeMap<usize, usize>,
+    /// With `Phase::Plan`, the earlier survivors that the replay will test.
+    kept_open: Vec<MutantResult>,
 }
 
 /// What the calls to the generator wait for, and what ends them.
@@ -146,6 +148,7 @@ impl Run {
             kills_confirmed: false,
             confirm_failed: false,
             usable: BTreeMap::new(),
+            kept_open: Vec::new(),
         }
     }
 
@@ -1531,6 +1534,8 @@ impl Run {
         &mut self,
         tasks: &[Task],
     ) {
+        let open = tasks.iter().filter(|task| task.open);
+        self.kept_open.extend(open.map(|task| task.result.clone()));
         for task in tasks.iter().filter(|task| !task.dismissed) {
             *self
                 .usable
@@ -1675,12 +1680,11 @@ impl Run {
 
     /// Open in the plan and not tested here, because a green run has closed what it killed: in another file, outside the changed lines, or not buildable now.
     fn unsettled_survivors(&self) -> usize {
+        let tested = self.mutants.iter().filter(|m| m.status.is_open());
+        let tested: Vec<&MutantResult> = tested.chain(&self.kept_open).collect();
         let settled = |saved: &Mutant| {
-            self.mutants.iter().any(|m| {
-                m.status.is_open()
-                    && m.file == saved.file
-                    && m.search == saved.search
-                    && m.replace == saved.replace
+            tested.iter().any(|m| {
+                m.file == saved.file && m.search == saved.search && m.replace == saved.replace
             })
         };
         let saved = self.plan.files.values().flat_map(|file| &file.mutants);

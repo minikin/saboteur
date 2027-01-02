@@ -2443,6 +2443,10 @@ fn plan_only_sends_every_request_and_keeps_survivors_open() {
         "{report:#}"
     );
     assert_eq!(open_in_plan(&lab), ["src/limit.sh"]);
+    assert_eq!(
+        report["reason"],
+        "3 mutant(s) saved in the plan, none tested"
+    );
     let (code, report) = phase(&lab, "--replay-only");
     assert_eq!(
         (code, next_flag(&report)),
@@ -4977,6 +4981,10 @@ fn a_survivor_outside_the_changed_lines_stays_in_its_file() {
     let mut other = mutant("-lt 3", "-le 3");
     other["file"] = json!("src/b.sh");
     lab.generator(&answer(&[mutant("echo 5", "echo 6"), other]));
+    let (code, report) = phase(&lab, "--plan-only");
+    let reason = report["reason"].as_str().unwrap();
+    assert_eq!(code, 0, "{report:#}");
+    assert!(reason.contains("did not settle: 1"), "{reason}");
     let (code, report) = lab.check();
     assert_eq!(code, 0, "{report:#}");
     assert_eq!(open_in_plan(&lab), ["src/limit.sh"]);
