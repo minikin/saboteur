@@ -457,6 +457,17 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_is_gone_when_only_hidden_lines_hold_it() {
+        let mutant = edit("a", "b");
+        let text = "a\na\na\n";
+        assert!(is_gone(&mutant, "c", &Lines::new()));
+        assert!(is_gone(&mutant, text, &Lines::from([1, 2, 3])));
+        assert!(!is_gone(&mutant, text, &Lines::from([1])));
+        assert!(!is_gone(&mutant, text, &Lines::from([1, 2])));
+        assert!(!is_gone(&edit("a", "a"), "c", &Lines::new()));
+    }
+
+    #[test]
     fn a_second_copy_never_closes_a_survivor() {
         let copy = |open| SavedMutant {
             mutant: edit("a", "b"),
