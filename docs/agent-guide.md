@@ -183,6 +183,7 @@ saboteur check --config saboteur.toml --plan "$work/plan.json" --out "$work/repo
 | --- | --- | --- |
 | 0 | `PASS` | Done: enough mutants killed and none open |
 | 0 | `NOT_APPLICABLE` | Done, but nothing was tested — report that |
+| 0 | `PLANNED` | `--plan-only`: mutants saved, nothing tested; run `--replay-only` |
 | 1 | `SURVIVORS` | Go to step 6 |
 | 2 | `error:` | Bad arguments, config or plan file; no report written |
 | 3 | `TIMEOUT` | A mutant hung or time ran out; go to step 6 |
@@ -198,7 +199,7 @@ Each kill requires two failures of the same test command. Once a mutant survives
 2. Write a test asserting the right behavior. If the original code is actually wrong, stop and report the bug.
 3. Run the tests, commit the new test, and run `next.command` with the same `--plan` file so survivors stay until killed.
 
-For `timed_out`, add a fast-failing test that runs before the hanging one. If `flaky: true` appears, locate the flaky test and tell the person. If a mutant is truly equivalent, leave the verdict as `SURVIVORS` and give its `id` and reasoning to the person to [dismiss](https://github.com/minikin/saboteur/blob/main/docs/dismissals.md). For CI replay without an LLM, see [CI](https://github.com/minikin/saboteur/blob/main/docs/ci.md).
+For `timed_out`, add a fast-failing test that runs before the hanging one. If `flaky: true` appears, locate the flaky test and tell the person. If a mutant is truly equivalent, leave the verdict as `SURVIVORS` and give its `id` and reasoning to the person to [dismiss](https://github.com/minikin/saboteur/blob/main/docs/dismissals.md). For CI replay without an LLM, see [CI](https://github.com/minikin/saboteur/blob/main/docs/ci.md). `saboteur check --plan-only` only saves mutants and `saboteur check --replay-only` only tests them; stage `plan` means the plan is missing or stale.
 
 ## Optional: ask what the tests miss
 

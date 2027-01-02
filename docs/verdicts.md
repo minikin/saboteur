@@ -15,6 +15,7 @@ A wrong `PASS` is the worst bug that saboteur can have. When a run cannot prove 
 - Only outcomes listed in the config count. A mutant with an unknown exit code has no clear result. The clean code is tested again, the run goes on with the other mutants, and it ends in `BLOCKED`, or in `SURVIVORS` when one survived.
 - `next` in the report has the next step, the ids of the open mutants, and the command to run again.
 - Mutants are saved in the plan file. A retry replays them without a new LLM call, and a survivor stays until a test kills it. When its code moves to another changed file, it moves along. When it fits nowhere any more, the LLM is asked to write it again. When one LLM call fails, the answers for other files stay in the plan.
+- `check --plan-only` tests nothing and never gives `PASS`. `check --replay-only` never calls the generator and ends in `BLOCKED` when the plan does not fit the code. See [separate jobs](ci.md#write-and-test-mutants-in-separate-jobs).
 - `--out` refuses an existing file that is not a saboteur report.
 - A `PASS` also prints how many mutants a reviewer dismissed, and the changed files without a killed mutant.
 - In `check`, the LLM sees only the changed code around the diff. It runs in an empty folder and never sees the tests, except for tests inside a source file when the language has no built-in support.
