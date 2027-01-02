@@ -1130,7 +1130,12 @@ impl Run {
             )
         };
         let mut found: Vec<Mutant> = self.subjects.iter().filter_map(exact).collect();
-        if found.is_empty() {
+        // While the exact text stands anywhere in the change, also on unchanged lines, a lookalike is other code.
+        let is_gone = |subject: &Subject| {
+            plan::apply(&saved.mutant, &subject.head_text, &subject.hidden)
+                == Err("search_not_found")
+        };
+        if self.subjects.iter().all(is_gone) {
             let loose = |subject: &Subject| respaced(worker, subject, &saved.mutant);
             found = self.subjects.iter().filter_map(loose).collect();
         }

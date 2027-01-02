@@ -4926,6 +4926,49 @@ fn a_survivor_outside_the_changed_lines_stays_in_its_file() {
 }
 
 #[test]
+fn a_survivor_whose_exact_text_remains_ignores_other_spacing_elsewhere() {
+    let lab = with_a_survivor();
+    lab.write("src/limit.sh", &format!("{HEAD}{MORE}"));
+    lab.write("src/b.sh", "same() {\n  [ \"$1\" -lt  3 ]\n}\n");
+    lab.write("test.sh", &TEST.replace("exit 0\n", SAME));
+    lab.commit();
+    let mut other = mutant("-lt  3", "-le  3");
+    other["file"] = json!("src/b.sh");
+    lab.generator(&answer(&[mutant("echo 5", "echo 6"), other]));
+    let (code, report) = lab.check();
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(open_in_plan(&lab), ["src/limit.sh"]);
+}
+
+#[test]
+fn exact_text_on_unchanged_lines_of_another_file_rules_out_other_spacing() {
+    let lab = Lab::new();
+    git(&lab.repo(), &["checkout", "-q", "main~1"]);
+    lab.change(&[("src/other.sh", HEAD)]);
+    git(&lab.repo(), &["checkout", "-qB", "main"]);
+    lab.write("src/limit.sh", HEAD);
+    lab.write("src/other.sh", &format!("{HEAD}echo 1 >/dev/null\n"));
+    lab.write("test.sh", TEST);
+    lab.commit();
+    lab.generator(&answer(&[mutant(SURVIVOR[0], SURVIVOR[1])]));
+    assert_eq!(lab.check().0, 1);
+    lab.change(&[
+        ("src/limit.sh", &HEAD.replace("-lt 3", "-lt \"3\"")),
+        ("src/b.sh", "same() {\n  [ \"$1\" -lt  3 ]\n}\n"),
+    ]);
+    lab.generator(&answer(&[
+        mutant("-lt \"3\"", "-le \"3\""),
+        mutant("-lt \"3\"", "-lt \"2\""),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(
+        report["plan"]["outdated_survivors"][0]["replace"],
+        SURVIVOR[1]
+    );
+}
+
+#[test]
 fn a_survivor_in_a_file_that_was_renamed_before_the_change_stays_open() {
     let lab = with_a_survivor();
     git(&lab.repo(), &["mv", "src/limit.sh", "src/new.sh"]);
