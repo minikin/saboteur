@@ -99,7 +99,7 @@ pub fn respace(
     text: &str,
     hidden: &Lines,
 ) -> Option<Mutant> {
-    if plan::apply(mutant, text, hidden) != Err("search_not_found") {
+    if !plan::is_gone(mutant, text, hidden) {
         return None;
     }
     let (old, new, file) = (
@@ -348,6 +348,13 @@ mod tests {
             ("x<5", "x>5")
         );
         assert_eq!(respace(&mutant, text, &Lines::from([1, 2])), None);
+        // Exact copies in hidden lines do not count either.
+        for text in ["x<5\nx < 5\n", "x<5\nx < 5\nx < 5\n"] {
+            let found = respace(&mutant, text, &Lines::from([2, 3])).unwrap();
+            assert_eq!(found.search, "x<5");
+        }
+        let text = "x<5\nx < 5\nx < 5\n";
+        assert_eq!(respace(&mutant, text, &Lines::from([1])), None);
     }
 
     proptest! {

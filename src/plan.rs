@@ -202,6 +202,24 @@ fn place(
     }
 }
 
+/// Whether the text of an edit is nowhere outside the hidden lines. An edit that is wrong in itself is never gone.
+pub fn is_gone(
+    mutant: &Mutant,
+    text: &str,
+    hidden: &Lines,
+) -> bool {
+    match apply(mutant, text, hidden) {
+        Err("search_not_found" | "outside_changed_lines") => true,
+        Err("search_not_unique") => {
+            let (search, _) = in_line_endings_of(text, mutant);
+            let line = |at: usize| text[..at].matches('\n').count() + 1;
+            text.match_indices(&search)
+                .all(|(at, _)| hidden.contains(&line(at)))
+        },
+        _ => false,
+    }
+}
+
 /// Apply an exact edit. The text must occur once, so there is never a guess about the place.
 pub fn apply(
     mutant: &Mutant,

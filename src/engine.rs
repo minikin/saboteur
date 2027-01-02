@@ -1037,7 +1037,7 @@ impl Run {
                 if !saved.open {
                     continue;
                 }
-                if let Some(mutant) = respaced(worker, subject, &saved.mutant) {
+                if let Some(mutant) = respaced(worker, subject, &saved.mutant, false) {
                     saved.mutant = mutant;
                 }
                 // The code can have moved to another file. When the same text still stands here, nobody knows which of the
@@ -1209,12 +1209,11 @@ impl Run {
         };
         let mut found: Vec<Mutant> = self.subjects.iter().filter_map(exact).collect();
         // While the exact text stands anywhere in the change, also on unchanged lines, a lookalike is other code.
-        let is_gone = |subject: &Subject| {
-            plan::apply(&saved.mutant, &subject.head_text, &subject.hidden)
-                == Err("search_not_found")
-        };
+        let is_gone =
+            |subject: &Subject| plan::is_gone(&saved.mutant, &subject.head_text, &subject.hidden);
         if self.subjects.iter().all(is_gone) {
-            let loose = |subject: &Subject| respaced(worker, subject, &saved.mutant);
+            let loose =
+                |subject: &Subject| respaced(worker, subject, &saved.mutant, only_to_changed_lines);
             found = self.subjects.iter().filter_map(loose).collect();
         }
         let moved = !found.is_empty();
@@ -1909,11 +1908,12 @@ fn respaced(
     worker: &Worker,
     subject: &Subject,
     mutant: &Mutant,
+    only_on_changed_lines: bool,
 ) -> Option<Mutant> {
     let head = &subject.head_text;
     let mut mutant = spacing::respace(mutant, head, &subject.hidden)?;
     let (text, _) = plan::apply(&mutant, head, &subject.hidden).ok()?;
-    if !lines::edit_stays_on(&subject.touched, head, &text) {
+    if only_on_changed_lines && !lines::edit_stays_on(&subject.touched, head, &text) {
         return None;
     }
     mutant.file.clone_from(&subject.path);

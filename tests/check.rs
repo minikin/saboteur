@@ -2792,6 +2792,37 @@ fn a_broken_normalize_does_not_lose_a_survivor_with_new_spacing() {
 }
 
 #[test]
+fn an_exact_copy_in_rust_tests_does_not_hide_a_survivor_with_new_spacing() {
+    let tests = "#[cfg(test)]\nmod t {\n    fn t(x: u8) -> bool { x < 50 }\n}\n";
+    for path in ["rust/a.rs", "rust/b.rs"] {
+        let lab = Lab::new();
+        fs::create_dir(lab.repo().join("rust")).unwrap();
+        lab.config(
+            "[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+             test = [[\"true\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+        );
+        lab.commit();
+        lab.write("rust/a.rs", "fn a(x: u8) -> bool { x < 50 }\n");
+        lab.commit();
+        let edit = |file: &str, search: &str, replace: &str| json!({"file": file, "search": search, "replace": replace});
+        lab.generator(&answer(&[edit("rust/a.rs", "x < 50", "x <= 50")]));
+        assert_eq!(lab.check().0, 1);
+        lab.write("rust/a.rs", &format!("fn c() -> u8 {{ 7 }}\n{tests}"));
+        let kept = if path == "rust/a.rs" { tests } else { "" };
+        lab.change(&[(path, &format!("fn a(x: u8) -> bool {{ x<50 }}\n{kept}"))]);
+        lab.generator(&answer(&[edit(path, "x<50", "x<=50")]));
+        let (code, report) = lab.check();
+        assert_eq!(code, 1, "{report:#}");
+        assert_eq!(report["plan"]["outdated_survivors"], json!([]));
+        assert_eq!(open_in_plan(&lab), [path]);
+        assert!(
+            report["mutants"].to_string().contains("x<=50"),
+            "{report:#}"
+        );
+    }
+}
+
+#[test]
 fn a_rust_survivor_stays_without_spaces_and_is_outdated_when_it_no_longer_parses() {
     let lab = Lab::new();
     fs::create_dir(lab.repo().join("rust")).unwrap();
@@ -5285,6 +5316,35 @@ fn exact_text_on_unchanged_lines_of_another_file_rules_out_other_spacing() {
         report["plan"]["outdated_survivors"][0]["replace"],
         SURVIVOR[1]
     );
+}
+
+#[test]
+fn a_survivor_with_new_spacing_outside_the_changed_lines_stays_open() {
+    for path in ["src/limit.sh", "src/new.sh"] {
+        let lab = with_a_survivor();
+        fs::remove_file(lab.repo().join("src/limit.sh")).unwrap();
+        let code = HEAD.replace("-lt 3", "-lt  3");
+        let test = TEST.replace("src/limit.sh", path);
+        lab.write(path, &code);
+        lab.write("test.sh", &test);
+        lab.commit();
+        lab.write(path, &format!("{code}{MORE}"));
+        lab.write(
+            "test.sh",
+            &test.replace("exit 0\n", "[ $(more) = 5 ] || exit 1\nexit 0\n"),
+        );
+        lab.commit();
+        let kills = ["echo 6", "echo 7"].map(|to| {
+            let mut kill = mutant("echo 5", to);
+            kill["file"] = json!(path);
+            kill
+        });
+        lab.generator(&answer(&kills));
+        let (status, report) = lab.check();
+        assert_eq!(status, 0, "{report:#}");
+        assert_eq!(open_in_plan(&lab), [path]);
+        assert_eq!(report["plan"]["outdated_survivors"], json!([]));
+    }
 }
 
 #[test]
