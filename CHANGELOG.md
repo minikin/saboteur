@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `check --plan-only` saves mutants without running `setup`, `check`, `test` or `narrow_test`, and ends with the verdict `PLANNED`.
+- `check --replay-only` tests saved mutants and never calls the generator. A missing or stale plan ends in `BLOCKED` with the stage `plan`.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed

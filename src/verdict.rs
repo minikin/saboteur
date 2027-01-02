@@ -11,6 +11,8 @@ pub enum Verdict {
     NotApplicable,
     /// Only from the `baseline` command: the clean build and tests pass.
     Ready,
+    /// Only from `check --plan-only`: the mutants are saved and none was tested.
+    Planned,
     /// Only from `advise`: some mutants got past the tests.
     Gaps,
     /// Only from `advise`. It says nothing about bugs the generator did not think of.
@@ -27,6 +29,7 @@ impl Verdict {
             Self::Pass => "PASS",
             Self::NotApplicable => "NOT_APPLICABLE",
             Self::Ready => "READY",
+            Self::Planned => "PLANNED",
             Self::Gaps => "GAPS",
             Self::NoGapsFound => "NO_GAPS_FOUND",
             Self::Survivors => "SURVIVORS",
@@ -37,7 +40,12 @@ impl Verdict {
 
     pub fn exit_code(self) -> u8 {
         match self {
-            Self::Pass | Self::NotApplicable | Self::Ready | Self::Gaps | Self::NoGapsFound => 0,
+            Self::Pass
+            | Self::NotApplicable
+            | Self::Ready
+            | Self::Planned
+            | Self::Gaps
+            | Self::NoGapsFound => 0,
             Self::Survivors => 1,
             Self::Timeout => 3,
             Self::Blocked => 4,

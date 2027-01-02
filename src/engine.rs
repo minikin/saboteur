@@ -36,6 +36,27 @@ pub struct Inputs {
     pub jobs: usize,
     /// `None` stops after the baseline.
     pub plan: Option<(Kind, PathBuf)>,
+    pub phase: Phase,
+}
+
+/// Which part of a check this run does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Both,
+    /// Only get the mutants. No command of a target runs, except `normalize`.
+    Plan,
+    /// Only test saved mutants. The generator is never called.
+    Replay,
+}
+
+impl Phase {
+    pub fn flag(self) -> Option<&'static str> {
+        match self {
+            Self::Both => None,
+            Self::Plan => Some("--plan-only"),
+            Self::Replay => Some("--replay-only"),
+        }
+    }
 }
 
 pub struct Run {
@@ -65,6 +86,8 @@ pub struct Run {
     kills_confirmed: bool,
     /// Post-run clean confirmation ran and failed.
     confirm_failed: bool,
+    /// With `Phase::Plan`, the usable mutants of each target.
+    usable: BTreeMap<usize, usize>,
 }
 
 /// What the calls to the generator wait for, and what ends them.
@@ -122,6 +145,7 @@ impl Run {
             timing: Timing::default(),
             kills_confirmed: false,
             confirm_failed: false,
+            usable: BTreeMap::new(),
         }
     }
 
@@ -183,7 +207,9 @@ impl Run {
             clock,
             inputs.jobs > 1,
         )?;
-        worker.set_up(self.subjects.iter().chain(&self.beside), deadline)?;
+        if inputs.phase != Phase::Plan {
+            worker.set_up(self.subjects.iter().chain(&self.beside), deadline)?;
+        }
         Ok(worker)
     }
 
@@ -281,8 +307,35 @@ impl Run {
                 }
             }
         }
+        // A replay that found nothing to test leaves the plan as it was.
+        if matches!(&result, Err(Stop::Failed(failure)) if failure.stage == Stage::Plan) {
+            return result;
+        }
         crate::report::write_json(plan_path, &self.plan)?;
         result
+    }
+
+    /// Get the mutants that a replay needs, and no test runs.
+    fn plan_only(
+        &mut self,
+        crew: &mut Crew,
+        plan_path: &Path,
+    ) -> Result<()> {
+        let (missing, requests) = self.open_requests()?;
+        let deadline = crew.workers[0].clock.deadline;
+        let clean = Gate::default();
+        clean.open(deadline);
+        let terms = Terms {
+            deadline,
+            clean: &clean,
+            interrupt: &crew.interrupt,
+        };
+        self.ask(&requests, &missing, &terms)?;
+        // The mutants are paid for. A crash from here on must not lose them.
+        crate::report::write_json(plan_path, &self.plan)?;
+        self.test_mutants(crew, &self.planned(), &mut BTreeMap::new())?;
+        // A replay cannot ask for more.
+        self.top_up(crew)
     }
 
     fn mutate(
@@ -291,10 +344,13 @@ impl Run {
         home: &Home,
         plan_path: &Path,
     ) -> Result<()> {
+        if self.inputs.phase == Phase::Plan {
+            return self.plan_only(crew, plan_path);
+        }
         let (missing, requests) = self.open_requests()?;
         let mut pretested = self.prove_and_ask(crew, home, plan_path, &missing, &requests)?;
         self.test_mutants(crew, &self.planned(), &mut pretested)?;
-        if !self.is_advice() {
+        if !self.is_advice() && self.inputs.phase == Phase::Both {
             self.top_up(crew)?;
         }
         self.need_clear_results()?;
@@ -995,6 +1051,7 @@ impl Run {
             .files
             .retain(|path, file| paths.contains(path) || file.mutants.iter().any(|m| m.open));
         self.plan_info.plan_reused = missing.len() < self.subjects.len();
+        self.may_ask(&missing)?;
 
         let mut requests = Vec::new();
         for (target, _) in self.used_targets() {
@@ -1018,6 +1075,24 @@ impl Run {
             return Err(Failure::new(Stage::TooLarge, message).into());
         }
         Ok((missing, requests))
+    }
+
+    fn may_ask(
+        &self,
+        missing: &[usize],
+    ) -> Result<()> {
+        if self.inputs.phase != Phase::Replay || missing.is_empty() {
+            return Ok(());
+        }
+        let files: Vec<&str> = missing
+            .iter()
+            .map(|&index| self.subjects[index].path.as_str())
+            .collect();
+        let message = format!(
+            "the plan has no mutants for this code and --replay-only writes none: {}",
+            files.join(", ")
+        );
+        Err(Failure::new(Stage::Plan, message).into())
     }
 
     /// The code of a file that is gone most likely lives on in a new one. When no request has a new file, any can have it.
@@ -1360,6 +1435,9 @@ impl Run {
         target: usize,
     ) -> bool {
         let result = self.target_result(target);
+        if self.inputs.phase == Phase::Plan {
+            return self.usable.get(&target).copied().unwrap_or(0) < result.needed;
+        }
         result.killed < result.needed
             && !self
                 .mutants
@@ -1426,6 +1504,9 @@ impl Run {
                 },
             }
         }
+        if self.inputs.phase == Phase::Plan {
+            self.keep_for_replay(&std::mem::take(&mut tasks));
+        }
         let (tested, outcome) = if tasks.is_empty() {
             (Vec::new(), Ok(()))
         } else {
@@ -1443,6 +1524,19 @@ impl Run {
             self.mutants.push(result);
         }
         outcome.and(screened)
+    }
+
+    /// They stay in the plan and out of the report, because they have no result yet.
+    fn keep_for_replay(
+        &mut self,
+        tasks: &[Task],
+    ) {
+        for task in tasks.iter().filter(|task| !task.dismissed) {
+            *self
+                .usable
+                .entry(self.subjects[task.subject].target)
+                .or_default() += 1;
+        }
     }
 
     /// Only a kill settles a survivor. A dismissal ends when the file changes, and a rejected mutant proves nothing.
@@ -1651,6 +1745,11 @@ impl Run {
                 "the clean code builds and passes its tests".to_owned(),
                 None,
             ),
+            None if self.inputs.phase == Phase::Plan => {
+                let usable: usize = self.usable.values().sum();
+                let reason = format!("{usable} mutant(s) saved in the plan, none tested");
+                (Verdict::Planned, reason, None)
+            },
             failure if self.is_advice() => decide_advice(&counts, failure),
             failure => decide(Results {
                 counts: &counts,

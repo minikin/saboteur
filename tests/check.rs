@@ -2356,6 +2356,207 @@ fn with_a_survivor() -> Lab {
     lab
 }
 
+fn phase(
+    lab: &Lab,
+    flag: &str,
+) -> (i32, Value) {
+    let mut command = lab.command("check");
+    command.arg(flag);
+    lab.finish(command)
+}
+
+fn next_flag(report: &Value) -> Value {
+    report["next"]["command"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn plan_only_saves_mutants_without_running_the_project_and_replay_only_tests_them() {
+    let lab = Lab::new();
+    let ran = lab.path("ran");
+    let note = format!("[\"touch\", \"{}\"]", ran.display());
+    let text = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let text = text.replace("[\"sh\", \"-n\", \"{file}\"]", &note).replace(
+        "[[\"sh\", \"test.sh\"]]",
+        &format!("[{note}, [\"sh\", \"test.sh\"]]\nsetup = [{{ run = {note} }}]"),
+    );
+    fs::write(lab.path("config.toml"), text).unwrap();
+    let run = |flag: &str| {
+        let mut command = lab.command("check");
+        command
+            .arg(flag)
+            .arg("--config")
+            .arg(lab.path("config.toml"));
+        lab.finish(command)
+    };
+    let (code, report) = run("--plan-only");
+    assert_eq!(
+        (code, &report["verdict"], lab.calls()),
+        (0, &json!("PLANNED"), 1),
+        "{report:#}"
+    );
+    assert_eq!(
+        report["reason"],
+        "2 mutant(s) saved in the plan, none tested"
+    );
+    assert_eq!(report["mutants"], json!([]));
+    assert_eq!(next_flag(&report), "--replay-only");
+    assert!(
+        !report["next"]["command"]
+            .to_string()
+            .contains("--plan-only")
+    );
+    assert!(!ran.exists());
+
+    let (code, report) = run("--plan-only");
+    assert_eq!(
+        (code, &report["plan"]["plan_reused"], lab.calls()),
+        (0, &json!(true), 1),
+        "{report:#}"
+    );
+
+    let (code, report) = run("--replay-only");
+    assert_eq!(
+        (
+            code,
+            &report["verdict"],
+            &report["kills_confirmed"],
+            lab.calls()
+        ),
+        (0, &json!("PASS"), &json!(true), 1),
+        "{report:#}"
+    );
+    assert!(ran.exists());
+}
+
+#[test]
+fn plan_only_sends_every_request_and_keeps_survivors_open() {
+    let lab = with_a_survivor();
+    let (code, report) = phase(&lab, "--plan-only");
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("PLANNED")),
+        "{report:#}"
+    );
+    assert_eq!(open_in_plan(&lab), ["src/limit.sh"]);
+    let (code, report) = phase(&lab, "--replay-only");
+    assert_eq!(
+        (code, next_flag(&report)),
+        (1, json!("--replay-only")),
+        "{report:#}"
+    );
+
+    let lab = Lab::new();
+    let config = six_requests(&lab);
+    let mut command = lab.command("check");
+    command.arg("--plan-only").arg("--config").arg(config);
+    let (code, report) = lab.finish(command);
+    assert_eq!((code, lab.calls()), (0, 6), "{report:#}");
+}
+
+#[test]
+fn plan_only_asks_for_more_when_too_few_mutants_are_usable() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[
+        mutant("allow() {", "deny() {"),
+        mutant("-lt 3", "-le 3"),
+    ]));
+    let (code, report) = phase(&lab, "--plan-only");
+    assert_eq!(
+        (code, &report["counts"]["rejected"], lab.calls()),
+        (0, &json!(1), 3),
+        "{report:#}"
+    );
+    assert_eq!(
+        report["reason"],
+        "1 mutant(s) saved in the plan, none tested"
+    );
+
+    // The replay does not ask.
+    let (code, report) = phase(&lab, "--replay-only");
+    assert_eq!(
+        (code, &report["failure"]["stage"], lab.calls()),
+        (4, &json!("too_few_kills"), 3),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn plan_only_saves_paid_mutants_before_it_asks_for_more() {
+    let lab = Lab::new();
+    let (first, more) = (
+        answer(&[mutant("-lt 3", "-le 3")]),
+        answer(&[mutant("-lt 3", "-lt 2")]),
+    );
+    let (seen, plan) = (lab.path("seen"), lab.path("plan.json"));
+    let script = format!(
+        "#!/bin/sh\nif [ ! -e {0} ]; then : > {0}; echo '{first}'; exit 0; fi\n\
+         grep -q -e '-le 3' {1} || exit 1\necho '{more}'\n",
+        seen.display(),
+        plan.display()
+    );
+    fs::write(lab.path("generator"), script).unwrap();
+    let (code, report) = phase(&lab, "--plan-only");
+    assert_eq!(
+        (code, &report["reason"]),
+        (0, &json!("2 mutant(s) saved in the plan, none tested")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_failed_generator_blocks_plan_only() {
+    let lab = Lab::new();
+    lab.generator("no json");
+    let (code, report) = phase(&lab, "--plan-only");
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("generator")),
+        "{report:#}"
+    );
+    assert_eq!(next_flag(&report), "--plan-only");
+}
+
+#[test]
+fn replay_only_blocks_without_a_fitting_plan_and_leaves_the_plan_alone() {
+    let lab = Lab::new();
+    let blocked = |calls: usize| {
+        let (code, report) = phase(&lab, "--replay-only");
+        assert_eq!(
+            (code, &report["failure"]["stage"], lab.calls()),
+            (4, &json!("plan"), calls),
+            "{report:#}"
+        );
+        assert!(report["reason"].as_str().unwrap().contains("src/limit.sh"));
+        assert!(
+            report["next"]["action"]
+                .as_str()
+                .unwrap()
+                .contains("--plan-only")
+        );
+    };
+    blocked(0);
+    assert!(!lab.path("plan.json").exists());
+
+    assert_eq!(phase(&lab, "--plan-only").0, 0);
+    let before = fs::read(lab.path("plan.json")).unwrap();
+    lab.change(&[("src/limit.sh", &HEAD.replace("limit is 3", "the limit"))]);
+    blocked(1);
+    assert_eq!(fs::read(lab.path("plan.json")).unwrap(), before);
+}
+
+#[test]
+fn plan_only_and_replay_only_exclude_each_other() {
+    let lab = Lab::new();
+    let mut command = lab.command("check");
+    command.args(["--plan-only", "--replay-only"]);
+    assert_eq!(lab.finish(command).0, 2);
+}
+
 #[test]
 fn a_survivor_follows_a_renamed_file() {
     let lab = with_a_survivor();
