@@ -117,6 +117,7 @@ fn call(
         argv,
         cwd: blind.path(),
         only_env: Some(&generator.pass_env),
+        hide_env: &[],
         env: &[],
         stdin: Some(request),
         limit: time_left.min(Duration::from_secs(generator.timeout_secs)),
@@ -145,6 +146,7 @@ mod tests {
         let generator = Generator {
             command: vec!["true".to_owned()],
             pass_env: Vec::new(),
+            hide_env: None,
             timeout_secs: 1,
         };
         let answers = call_all(
@@ -185,6 +187,7 @@ mod tests {
         let generator = Generator {
             command: vec!["/bin/echo".to_owned(), body.to_owned()],
             pass_env: Vec::new(),
+            hide_env: None,
             timeout_secs: 5,
         };
         let seen = AtomicUsize::new(0);

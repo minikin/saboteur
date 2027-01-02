@@ -14,6 +14,8 @@ pub enum Stage {
     /// `advise` has no test to show.
     NoTestFiles,
     Generator,
+    /// `check --replay-only` found no mutants for this code.
+    Plan,
     Check,
     Test,
     TooFewKills,

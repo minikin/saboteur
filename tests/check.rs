@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -549,6 +550,89 @@ fn a_bad_generator_blocks() {
             "{bad}"
         );
     }
+}
+
+/// Run `check` with three variables in the environment, and return what the commands of the target saw.
+fn env_seen_by_target(
+    lab: &Lab,
+    generator: &str,
+) -> BTreeSet<String> {
+    let seen = lab.path("env");
+    let note = format!(
+        "echo [$MY_API_KEY][$MY_LOGIN][$OTHER_TOKEN] >> {}",
+        seen.display()
+    );
+    let text = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let text = text
+        .replace("pass_env = [\"PATH\"]", generator)
+        .replace(
+            "check = [\"sh\", \"-n\", \"{file}\"]",
+            &format!(
+                "setup = [{{ run = [\"sh\", \"-c\", \"{note}\"] }}]\nnormalize = [\"sh\", \"-c\", \"{note}; cat\"]\n\
+                 check = [\"sh\", \"-c\", \"{note}\"]"
+            ),
+        )
+        .replace(
+            "test = [[\"sh\", \"test.sh\"]]",
+            &format!("test = [[\"sh\", \"-c\", \"{note}; sh test.sh\"]]"),
+        );
+    fs::write(lab.path("config.toml"), text).unwrap();
+    let mut command = lab.command("check");
+    command.arg("--config").arg(lab.path("config.toml"));
+    for name in ["MY_API_KEY", "MY_LOGIN", "OTHER_TOKEN"] {
+        command.env(name, "1");
+    }
+    let (code, report) = lab.finish(command);
+    assert_eq!(code, 0, "{report:#}");
+    let seen = fs::read_to_string(seen).unwrap();
+    seen.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_commands_of_a_target_do_not_see_the_key_of_the_generator() {
+    let lab = Lab::new();
+    let script = fs::read_to_string(lab.path("generator")).unwrap();
+    let needs_key = "#!/bin/sh\n[ \"$MY_API_KEY\" = 1 ] || exit 1\n";
+    fs::write(
+        lab.path("generator"),
+        script.replace("#!/bin/sh\n", needs_key),
+    )
+    .unwrap();
+    let seen = env_seen_by_target(&lab, "pass_env = [\"PATH\", \"MY_API_KEY\", \"MY_LOGIN\"]");
+    assert_eq!(seen, BTreeSet::from(["[][1][1]".to_owned()]));
+}
+
+#[test]
+fn hide_env_names_every_variable_that_the_target_does_not_see() {
+    let lab = Lab::new();
+    let generator =
+        "pass_env = [\"PATH\", \"MY_API_KEY\"]\nhide_env = [\"MY_LOGIN\", \"OTHER_TOKEN\"]";
+    let seen = env_seen_by_target(&lab, generator);
+    assert_eq!(seen, BTreeSet::from(["[1][][]".to_owned()]));
+}
+
+#[test]
+fn setup_runs_again_when_other_variables_are_hidden() {
+    let lab = Lab::new();
+    let runs = lab.path("runs");
+    let text = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let text = format!(
+        "{text}setup = [{{ run = [\"sh\", \"-c\", \"echo run >> {}\"], inputs = [\"test.sh\"] }}]\n",
+        runs.display()
+    );
+    let count = |hide: &str| {
+        let config = text.replace("[generator]", &format!("[generator]\nhide_env = {hide}"));
+        fs::write(lab.path("config.toml"), config).unwrap();
+        let mut command = lab.command("baseline");
+        command.arg("--config").arg(lab.path("config.toml"));
+        let (code, report) = lab.finish(command);
+        assert_eq!(code, 0, "{report:#}");
+        fs::read_to_string(&runs).unwrap().lines().count()
+    };
+    assert_eq!(count("[]"), 1);
+    assert_eq!(count("[]"), 1);
+    assert_eq!(count("[\"MY_API_KEY\"]"), 2);
+    assert_eq!(count("[\"MY_API_KEY\"]"), 2);
 }
 
 #[test]
@@ -2354,6 +2438,211 @@ fn with_a_survivor() -> Lab {
     assert_eq!(lab.check().0, 1);
     lab.generator(&answer(&caught()));
     lab
+}
+
+fn phase(
+    lab: &Lab,
+    flag: &str,
+) -> (i32, Value) {
+    let mut command = lab.command("check");
+    command.arg(flag);
+    lab.finish(command)
+}
+
+fn next_flag(report: &Value) -> Value {
+    report["next"]["command"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn plan_only_saves_mutants_without_running_the_project_and_replay_only_tests_them() {
+    let lab = Lab::new();
+    let ran = lab.path("ran");
+    let note = format!("[\"touch\", \"{}\"]", ran.display());
+    let text = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let text = text.replace("[\"sh\", \"-n\", \"{file}\"]", &note).replace(
+        "[[\"sh\", \"test.sh\"]]",
+        &format!("[{note}, [\"sh\", \"test.sh\"]]\nsetup = [{{ run = {note} }}]"),
+    );
+    fs::write(lab.path("config.toml"), text).unwrap();
+    let run = |flag: &str| {
+        let mut command = lab.command("check");
+        command
+            .arg(flag)
+            .arg("--config")
+            .arg(lab.path("config.toml"));
+        lab.finish(command)
+    };
+    let (code, report) = run("--plan-only");
+    assert_eq!(
+        (code, &report["verdict"], lab.calls()),
+        (0, &json!("PLANNED"), 1),
+        "{report:#}"
+    );
+    assert_eq!(
+        report["reason"],
+        "2 mutant(s) saved in the plan, none tested"
+    );
+    assert_eq!(report["mutants"], json!([]));
+    assert_eq!(next_flag(&report), "--replay-only");
+    assert!(
+        !report["next"]["command"]
+            .to_string()
+            .contains("--plan-only")
+    );
+    assert!(!ran.exists());
+
+    let (code, report) = run("--plan-only");
+    assert_eq!(
+        (code, &report["plan"]["plan_reused"], lab.calls()),
+        (0, &json!(true), 1),
+        "{report:#}"
+    );
+
+    let (code, report) = run("--replay-only");
+    assert_eq!(
+        (
+            code,
+            &report["verdict"],
+            &report["kills_confirmed"],
+            lab.calls()
+        ),
+        (0, &json!("PASS"), &json!(true), 1),
+        "{report:#}"
+    );
+    assert!(ran.exists());
+}
+
+#[test]
+fn plan_only_sends_every_request_and_keeps_survivors_open() {
+    let lab = with_a_survivor();
+    let (code, report) = phase(&lab, "--plan-only");
+    assert_eq!(
+        (code, &report["verdict"]),
+        (0, &json!("PLANNED")),
+        "{report:#}"
+    );
+    assert_eq!(open_in_plan(&lab), ["src/limit.sh"]);
+    assert_eq!(
+        report["reason"],
+        "3 mutant(s) saved in the plan, none tested"
+    );
+    let (code, report) = phase(&lab, "--replay-only");
+    assert_eq!(
+        (code, next_flag(&report)),
+        (1, json!("--replay-only")),
+        "{report:#}"
+    );
+
+    let lab = Lab::new();
+    let config = six_requests(&lab);
+    let mut command = lab.command("check");
+    command.arg("--plan-only").arg("--config").arg(config);
+    let (code, report) = lab.finish(command);
+    assert_eq!((code, lab.calls()), (0, 6), "{report:#}");
+}
+
+#[test]
+fn plan_only_asks_for_more_when_too_few_mutants_are_usable() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[
+        mutant("allow() {", "deny() {"),
+        mutant("-lt 3", "-le 3"),
+    ]));
+    let (code, report) = phase(&lab, "--plan-only");
+    assert_eq!(
+        (code, &report["counts"]["rejected"], lab.calls()),
+        (0, &json!(1), 3),
+        "{report:#}"
+    );
+    assert_eq!(
+        report["reason"],
+        "1 mutant(s) saved in the plan, none tested"
+    );
+
+    // The replay does not ask.
+    let (code, report) = phase(&lab, "--replay-only");
+    assert_eq!(
+        (code, &report["failure"]["stage"], lab.calls()),
+        (4, &json!("too_few_kills"), 3),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn plan_only_saves_paid_mutants_before_it_asks_for_more() {
+    let lab = Lab::new();
+    let (first, more) = (
+        answer(&[mutant("-lt 3", "-le 3")]),
+        answer(&[mutant("-lt 3", "-lt 2")]),
+    );
+    let (seen, plan) = (lab.path("seen"), lab.path("plan.json"));
+    let script = format!(
+        "#!/bin/sh\nif [ ! -e {0} ]; then : > {0}; echo '{first}'; exit 0; fi\n\
+         grep -q -e '-le 3' {1} || exit 1\necho '{more}'\n",
+        seen.display(),
+        plan.display()
+    );
+    fs::write(lab.path("generator"), script).unwrap();
+    let (code, report) = phase(&lab, "--plan-only");
+    assert_eq!(
+        (code, &report["reason"]),
+        (0, &json!("2 mutant(s) saved in the plan, none tested")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_failed_generator_blocks_plan_only() {
+    let lab = Lab::new();
+    lab.generator("no json");
+    let (code, report) = phase(&lab, "--plan-only");
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("generator")),
+        "{report:#}"
+    );
+    assert_eq!(next_flag(&report), "--plan-only");
+}
+
+#[test]
+fn replay_only_blocks_without_a_fitting_plan_and_leaves_the_plan_alone() {
+    let lab = Lab::new();
+    let blocked = |calls: usize| {
+        let (code, report) = phase(&lab, "--replay-only");
+        assert_eq!(
+            (code, &report["failure"]["stage"], lab.calls()),
+            (4, &json!("plan"), calls),
+            "{report:#}"
+        );
+        assert!(report["reason"].as_str().unwrap().contains("src/limit.sh"));
+        assert!(
+            report["next"]["action"]
+                .as_str()
+                .unwrap()
+                .contains("--plan-only")
+        );
+    };
+    blocked(0);
+    assert!(!lab.path("plan.json").exists());
+
+    assert_eq!(phase(&lab, "--plan-only").0, 0);
+    let before = fs::read(lab.path("plan.json")).unwrap();
+    lab.change(&[("src/limit.sh", &HEAD.replace("limit is 3", "the limit"))]);
+    blocked(1);
+    assert_eq!(fs::read(lab.path("plan.json")).unwrap(), before);
+}
+
+#[test]
+fn plan_only_and_replay_only_exclude_each_other() {
+    let lab = Lab::new();
+    let mut command = lab.command("check");
+    command.args(["--plan-only", "--replay-only"]);
+    assert_eq!(lab.finish(command).0, 2);
 }
 
 #[test]
@@ -4918,6 +5207,10 @@ fn a_survivor_outside_the_changed_lines_stays_in_its_file() {
     let mut other = mutant("-lt 3", "-le 3");
     other["file"] = json!("src/b.sh");
     lab.generator(&answer(&[mutant("echo 5", "echo 6"), other]));
+    let (code, report) = phase(&lab, "--plan-only");
+    let reason = report["reason"].as_str().unwrap();
+    assert_eq!(code, 0, "{report:#}");
+    assert!(reason.contains("did not settle: 1"), "{reason}");
     let (code, report) = lab.check();
     assert_eq!(code, 0, "{report:#}");
     assert_eq!(open_in_plan(&lab), ["src/limit.sh"]);
@@ -5648,6 +5941,141 @@ fn a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run
     );
     let runs = fs::read_to_string(slow).unwrap();
     assert_eq!(runs.lines().count(), 1, "{runs}");
+}
+
+/// A config with `lazy_baseline`, a first test command and a slow second one that notes which code it saw.
+fn lazy_config(
+    lab: &Lab,
+    first: &str,
+    slow: &str,
+) -> PathBuf {
+    let note = format!(
+        "grep -o -- '-l. .' src/limit.sh >> {}",
+        lab.path("slow").display()
+    );
+    lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        &format!(
+            "lazy_baseline = true\ntest = [[\"sh\", \"-c\", \"{first}\"], [\"sh\", \"-c\", \"{note}; {slow}\"]]"
+        ),
+    )
+}
+
+fn slow_runs(lab: &Lab) -> String {
+    fs::read_to_string(lab.path("slow")).unwrap_or_default()
+}
+
+#[test]
+fn a_lazy_baseline_leaves_out_a_test_command_that_no_mutant_needs() {
+    let lab = Lab::new();
+    let config = lazy_config(&lab, "sh test.sh", "exit 1");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!((code, slow_runs(&lab).as_str()), (0, ""), "{report:#}");
+}
+
+#[test]
+fn a_lazy_baseline_shows_the_clean_code_to_a_later_command_before_the_mutant() {
+    let lab = Lab::new();
+    let config = lazy_config(&lab, "exit 0", "sh test.sh");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["kills_confirmed"]),
+        (0, &json!(true)),
+        "{report:#}"
+    );
+    assert_eq!(
+        slow_runs(&lab),
+        "-lt 3\n-le 3\n-le 3\n-lt 2\n-lt 2\n-lt 3\n"
+    );
+}
+
+#[test]
+fn a_later_command_that_fails_on_clean_code_blocks_with_a_lazy_baseline() {
+    let lab = Lab::new();
+    let config = lazy_config(&lab, "exit 0", "exit 1");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+    assert_eq!(slow_runs(&lab), "-lt 3\n");
+}
+
+#[test]
+fn a_lazy_baseline_goes_on_until_a_command_runs_a_test() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[mutant("-lt 3", "-lt 3 (")]));
+    let config = lazy_config(&lab, "exit 4", "exit 1");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_lazy_baseline_changes_nothing_for_baseline_and_for_parallel_jobs() {
+    let lab = Lab::new();
+    let config = lazy_config(&lab, "sh test.sh", "exit 0");
+    let mut command = lab.command("baseline");
+    command.arg("--config").arg(&config);
+    let (code, report) = lab.finish(command);
+    assert_eq!(
+        (code, slow_runs(&lab).as_str()),
+        (0, "-lt 3\n"),
+        "{report:#}"
+    );
+
+    // The failure comes before any mutant, and not from the confirmation after them.
+    let config = lazy_config(&lab, "sh test.sh", "exit 1");
+    let mut command = lab.command("check");
+    command.arg("--config").arg(&config).args(["--jobs", "2"]);
+    let (code, report) = lab.finish(command);
+    assert_eq!(
+        (code, &report["failure"]["stage"], &report["mutants"]),
+        (4, &json!("baseline"), &json!([])),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_lazy_baseline_runs_every_command_after_an_unclear_result() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[mutant("-lt 3 ]", "-lt 3 ]; exit 7")]));
+    let config = lazy_config(&lab, "sh test.sh", "exit 1");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"], slow_runs(&lab).as_str()),
+        (4, &json!("baseline"), "-lt 3\n"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_lazy_baseline_runs_every_command_of_a_target_without_mutants() {
+    let lab = Lab::new();
+    git(&lab.repo(), &["checkout", "-q", "main~1"]);
+    fs::create_dir(lab.repo().join("b")).unwrap();
+    lab.write("b/a.sh", "echo b\n");
+    lab.write("b/z.sh", "echo b\n");
+    lab.config(
+        "[[target]]\nname = \"b\"\ninclude = [\"b/*.sh\"]\nlazy_baseline = true\n\
+         test = [[\"true\"], [\"false\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+    lab.commit();
+    git(&lab.repo(), &["checkout", "-qB", "main"]);
+    lab.write("src/limit.sh", HEAD);
+    lab.write("test.sh", TEST);
+    fs::remove_file(lab.repo().join("b/a.sh")).unwrap();
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
 }
 
 #[test]

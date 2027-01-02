@@ -1,110 +1,79 @@
 {
   "schema": 1,
   "kind": "check",
-  "generator": "claude-sonnet-5-6",
+  "generator": "grok-4.7",
   "files": {
-    "src/engine.rs": {
-      "key": "a7dd5849242827eced89957ed64b678eaceff2a56fcf3544b70618a28bcb5ea9",
+    "src/config.rs": {
+      "key": "a736c89fc36bd109f3913490ea18439535477f6b06904236e734d9ac40a7e447",
       "mutants": [
         {
-          "file": "src/engine.rs",
-          "search": "            self.confirm_failed = true;\n            return Err(err);",
-          "replace": "            return Err(err);",
-          "rationale": "A failed clean confirmation is no longer recorded, so narrow killers that also fail on clean code are not rejected.",
+          "file": "src/config.rs",
+          "search": "    pub fn hidden_env(&self) -> Vec<String> {\n        self.hide_env.clone().unwrap_or_else(|| {\n            let secret = self.pass_env.iter().filter(|name| looks_secret(name));\n            secret.cloned().collect()\n        })\n    }",
+          "replace": "    pub fn hidden_env(&self) -> Vec<String> {\n        self.hide_env.clone().unwrap_or_default()\n    }",
+          "rationale": "When hide_env is omitted, secret names in pass_env are no longer hidden from target commands.",
           "open": false,
-          "killer_test": "saboteur::check unconfirmed_narrow_test_clears_remembered_killer_for_next_run",
-          "killer_command": 1
+          "killer_test": "saboteur::bin/saboteur config::tests::secrets_of_the_generator_are_hidden_unless_the_config_names_them",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         },
         {
-          "file": "src/engine.rs",
-          "search": "    if confirm == Confirm::Passed {\n        saved.open = false;",
-          "replace": "    if confirm != Confirm::Failed {\n        saved.open = false;",
-          "rationale": "A survivor is closed even when the kill was never confirmed because confirmation was skipped.",
+          "file": "src/config.rs",
+          "search": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name.contains(word))",
+          "replace": "    WORDS.iter().any(|word| name.contains(word))",
+          "rationale": "Secret detection stays case-sensitive, so lowercase names such as api_key are treated as non-secret.",
           "open": false,
-          "killer_test": "saboteur::bin/saboteur engine::tests::update_saved_mutant_preserves_and_clears_killer_fields",
-          "killer_command": 0
+          "killer_test": "saboteur::bin/saboteur config::tests::secrets_of_the_generator_are_hidden_unless_the_config_names_them",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         },
         {
-          "file": "src/engine.rs",
-          "search": "        if saved.killer_tests_hash.as_deref() == Some(target_tests_hash(target).as_str()) {",
-          "replace": "        if saved.killer_tests_hash.is_some() {",
-          "rationale": "A remembered killer is reused even after the target's test commands changed.",
-          "open": false,
-          "killer_test": "saboteur::check dropping_a_test_command_invalidates_remembered_killer_test",
-          "killer_command": 1
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "    } else if outcome.first_failed.is_some()\n        && outcome.first_failed == saved.rejected_narrow.as_deref()\n    {\n        saved.killer_test = None;",
-          "replace": "    } else if outcome.first_failed.is_some()\n        && outcome.first_failed == saved.rejected_narrow.as_deref()\n    {\n        saved.killer_test = None;\n        saved.rejected_narrow = None;",
-          "rationale": "The rejected narrow test name is forgotten when the same test fails again, so it can be remembered as the killer next time.",
-          "open": false,
-          "killer_test": "saboteur::bin/saboteur engine::tests::update_saved_mutant_rejects_failed_narrow_name_until_renamed",
-          "killer_command": 0
+          "file": "src/config.rs",
+          "search": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name.contains(word))",
+          "replace": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name == word)",
+          "rationale": "A name is secret only when it equals a keyword, so API_KEY and GITHUB_TOKEN are no longer hidden.",
+          "open": false
         }
       ]
     },
-    "src/plan.rs": {
-      "key": "836a988bb9d783b6e85d11bf4dd9d5e6a721246e509e592bdb5ecf28917ae871",
+    "src/engine.rs": {
+      "key": "eb396dc203c056544efb3fab9c09426adc8d832729677d33c591e78e3ffcee81",
+      "mutants": []
+    },
+    "src/exec.rs": {
+      "key": "d06aecb376dc9fad1ac72fb211b6cbb42ec9a76bed0d5efe8b2c2a9fc3d884cd",
       "mutants": [
         {
-          "file": "src/plan.rs",
-          "search": "                known.open = true;\n                known.clear_killer();",
-          "replace": "                known.open = true;",
-          "rationale": "A known mutant that absorbs a survivor keeps its stale killer information.",
+          "file": "src/exec.rs",
+          "search": "        for name in spec.hide_env {\n            command.env_remove(name);\n        }",
+          "replace": "        for name in spec.hide_env {\n            let _ = name;\n        }",
+          "rationale": "hide_env names are never removed, so child processes still inherit those variables.",
           "open": false,
-          "killer_test": "saboteur::bin/saboteur plan::tests::a_second_copy_never_closes_a_survivor",
-          "killer_command": 0
+          "killer_test": "saboteur::check hide_env_names_every_variable_that_the_target_does_not_see",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]
+    },
+    "src/generator.rs": {
+      "key": "4aa2776e258dce52aec28fda595f8997f8ce09bca3aef66c6632129422ef0b9d",
+      "mutants": []
+    },
+    "src/repo.rs": {
+      "key": "23188674bd21de5da5f47b29a3422c1fced37b24aded4c1db4afc89632aaa2b9",
+      "mutants": []
     },
     "src/worker.rs": {
-      "key": "d6a5f9083c0883fc7ffdfbe0094a93bf23b5a60e51b680eac4f798ac5c22c8e8",
+      "key": "7fe9d6c178b6e2a1ba2a01bb67df29b78399fd65ac46a404bcc032553790c45e",
       "mutants": [
         {
           "file": "src/worker.rs",
-          "search": "self.alone.is_some() || used_tests.contains(key)",
-          "replace": "self.alone.is_none() || used_tests.contains(key)",
-          "rationale": "Inverts the parallel-run condition, so every test is confirmed in the wrong mode.",
+          "search": "                hide_env: &self.hidden_env,",
+          "replace": "                hide_env: &[],",
+          "rationale": "Setup and check commands are started with an empty hide list, so configured secrets remain visible.",
           "open": false,
-          "killer_test": "saboteur::check a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run",
-          "killer_command": 1
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "self.alone.is_some() || used_tests.contains(key)",
-          "replace": "self.alone.is_some() && used_tests.contains(key)",
-          "rationale": "Requires both conditions, so used tests are skipped in serial runs and unused ones in parallel runs.",
-          "open": false,
-          "killer_test": "saboteur::check a_survivor_ends_the_need_for_second_runs_and_a_last_clean_run",
-          "killer_command": 1
-        },
-        {
-          "file": "src/worker.rs",
-          "search": ".filter(|(key, _)| self.must_confirm(key, used_tests))",
-          "replace": ".filter(|(key, _)| used_tests.contains(key))",
-          "rationale": "The clean time estimate omits tests that parallel runs must also confirm.",
-          "open": false,
-          "killer_test": "saboteur::bin/saboteur worker::tests::clean_time_sums_all_tests_in_parallel_mode_and_only_used_when_alone",
-          "killer_command": 0
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "if self.must_confirm(&key, used_tests) && done.insert(key) {",
-          "replace": "if used_tests.contains(&key) && done.insert(key) {",
-          "rationale": "Confirmation ignores the parallel-run rule and reruns only the tests recorded as used.",
-          "open": false,
-          "killer_test": "saboteur::check parallel_confirmation_runs_unused_test_commands_to_catch_clashes",
-          "killer_command": 1
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "if self.must_confirm(&key, used_tests) && done.insert(key) {",
-          "replace": "if self.must_confirm(&key, used_tests) || done.insert(key) {",
-          "rationale": "Breaks deduplication and the confirmation filter, so tests are rerun repeatedly or when not needed.",
-          "open": false,
-          "killer_test": "saboteur::check a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run",
-          "killer_command": 1
+          "killer_test": "saboteur::check hide_env_names_every_variable_that_the_target_does_not_see",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]
     }

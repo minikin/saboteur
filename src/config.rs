@@ -58,14 +58,38 @@ pub struct Generator {
     pub command: Vec<String>,
     #[serde(default)]
     pub pass_env: Vec<String>,
+    /// Variables that the commands of a target do not inherit. `None` picks those in `pass_env` that look secret.
+    pub hide_env: Option<Vec<String>>,
     #[serde(default = "Generator::default_timeout")]
     pub timeout_secs: u64,
 }
 
 impl Generator {
+    pub fn hidden_env(&self) -> Vec<String> {
+        self.hide_env.clone().unwrap_or_else(|| {
+            let secret = self.pass_env.iter().filter(|name| looks_secret(name));
+            secret.cloned().collect()
+        })
+    }
+
     fn default_timeout() -> u64 {
         300
     }
+}
+
+fn looks_secret(name: &str) -> bool {
+    const WORDS: [&str; 8] = [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "AUTH",
+        "BEARER",
+    ];
+    let name = name.to_ascii_uppercase();
+    WORDS.iter().any(|word| name.contains(word))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -91,6 +115,9 @@ pub struct Target {
     pub test: Vec<Vec<String>>,
     #[serde(default)]
     pub narrow_test: Option<Vec<String>>,
+    /// Later test commands run on the clean code only when a mutant gets that far.
+    #[serde(default)]
+    pub lazy_baseline: bool,
     pub evidence: Evidence,
     /// Test files that `advise` may show to the generator. `check` never reads this.
     pub tests: Option<Vec<Pattern>>,
@@ -360,6 +387,36 @@ evidence = { format = "exit-code", killed = [1] }
         let tests = BASE.replace("name = \"a\"", "name = \"a\"\ntests = [\"tests/*.ts\"]");
         let target = &Config::parse(&tests).unwrap().targets[0];
         assert!(target.may_show("web/tests/a.ts") && !target.may_show("tests/a.ts"));
+    }
+
+    #[test]
+    fn secrets_of_the_generator_are_hidden_unless_the_config_names_them() {
+        let hidden = |lines: &str| {
+            let text = BASE.replace("[generator]", &format!("[generator]\n{lines}"));
+            Config::parse(&text).unwrap().generator.hidden_env()
+        };
+        let plain = r#""HOME", "PATH", "USER", "CODEX_HOME", "OPENAI_BASE_URL", "SABOTEUR_MODEL""#;
+        for secret in [
+            "OPENAI_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "AWS_SECRET_ACCESS_KEY",
+            "MY_SECRET",
+            "db_password",
+            "PASSWD",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "MY_AUTH",
+            "MY_BEARER",
+        ] {
+            assert_eq!(
+                hidden(&format!("pass_env = [{plain}, \"{secret}\"]")),
+                [secret]
+            );
+        }
+        assert_eq!(hidden("pass_env = [\"A_KEY\"]\nhide_env = [\"B\"]"), ["B"]);
+        assert_eq!(
+            hidden("pass_env = [\"A_KEY\"]\nhide_env = []"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

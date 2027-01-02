@@ -128,6 +128,7 @@ First comes what goes wrong for a user, then the edit. Write a test that fails o
 | 0 | `PASS` | Enough mutants were killed and none is open |
 | 0 | `NOT_APPLICABLE` | No production code changed what runs, or a reviewer dismissed the change |
 | 0 | `READY` | `baseline` only: the clean code builds and passes |
+| 0 | `PLANNED` | `check --plan-only` only: the mutants are saved and none was tested |
 | 0 | `GAPS`, `NO_GAPS_FOUND` | `advise` only: the tests missed a bug, or caught all bugs of this run |
 | 1 | `SURVIVORS` | The tests missed a mutant, or no test ran for it. Add a test |
 | 2 | | Bad arguments, config or plan file, or base and head are the same commit. There is no report |

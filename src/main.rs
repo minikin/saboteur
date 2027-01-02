@@ -30,7 +30,7 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand};
 
 use crate::config::{Config, FILE_NAME};
-use crate::engine::{Inputs, Run};
+use crate::engine::{Inputs, Phase, Run};
 use crate::exec::Interrupt;
 use crate::plan::Kind;
 use crate::progress::say;
@@ -41,9 +41,9 @@ use crate::verdict::Verdict;
 
 const GUIDE: &str = include_str!("../docs/agent-guide.md");
 
-// Exit codes: 0 pass, not applicable, ready or finished advice. 1 survivors. 2 bad arguments or config. 3 out of time. 4 blocked.
+// Exit codes: 0 pass, not applicable, ready, planned or finished advice. 1 survivors. 2 bad arguments or config. 3 out of time. 4 blocked.
 #[derive(Parser)]
-#[command(version, about, long_about = None, after_help = "Exit codes: 0 pass, not applicable, ready or finished advice. 1 survivors. \
+#[command(version, about, long_about = None, after_help = "Exit codes: 0 pass, not applicable, ready, planned or finished advice. 1 survivors. \
     2 bad arguments or config, no report. 3 out of time. 4 blocked.")]
 struct Cli {
     #[command(subcommand)]
@@ -83,6 +83,8 @@ enum Command {
         /// {"schema": 1, "dismissals": {"<id>": {"reason": "...", "by": "..."}}}
         #[arg(long)]
         dismissals: Option<PathBuf>,
+        #[command(flatten)]
+        phase: PhaseArgs,
     },
     /// Show the tests to the generator and list the bugs they miss. It never fails a change
     Advise {
@@ -139,6 +141,26 @@ enum Command {
 }
 
 #[derive(Args)]
+struct PhaseArgs {
+    /// Only write the mutants to --plan. Runs no setup, check or tests of any kind
+    #[arg(long, conflicts_with = "replay_only")]
+    plan_only: bool,
+    /// Only test the mutants in --plan. Never calls the generator, and blocks when the plan does not fit
+    #[arg(long)]
+    replay_only: bool,
+}
+
+impl PhaseArgs {
+    fn phase(&self) -> Phase {
+        match (self.plan_only, self.replay_only) {
+            (true, _) => Phase::Plan,
+            (_, true) => Phase::Replay,
+            _ => Phase::Both,
+        }
+    }
+}
+
+#[derive(Args)]
 pub(crate) struct Common {
     /// The commit the change starts from. It must be an ancestor of head [default: where head left the main branch]
     #[arg(long)]
@@ -170,8 +192,16 @@ fn main() -> ExitCode {
             common,
             plan,
             dismissals,
-        } => run_report(common, Some((Kind::Check, plan)), dismissals.as_deref()),
-        Command::Advise { common, plan } => run_report(common, Some((Kind::Advise, plan)), None),
+            phase,
+        } => run_report(
+            common,
+            Some((Kind::Check, plan)),
+            dismissals.as_deref(),
+            phase.phase(),
+        ),
+        Command::Advise { common, plan } => {
+            run_report(common, Some((Kind::Advise, plan)), None, Phase::Both)
+        },
         Command::Generate { provider, model } => {
             generate::run(provider, clean_opt(model).as_deref())
         },
@@ -209,13 +239,14 @@ pub(crate) fn clean_opt(value: Option<String>) -> Option<String> {
 }
 
 pub(crate) fn run_baseline(common: Common) -> ExitCode {
-    run_report(common, None, None)
+    run_report(common, None, None, Phase::Both)
 }
 
 fn run_report(
     common: Common,
     plan: Option<(Kind, PathBuf)>,
     dismissals: Option<&Path>,
+    phase: Phase,
 ) -> ExitCode {
     let out = common.out.clone();
     let plan_path = plan.as_ref().map(|(_, path)| path.as_path());
@@ -235,7 +266,7 @@ fn run_report(
         eprintln!("error: cannot replace {}: {error}", out.display());
         return ExitCode::from(Verdict::Blocked.exit_code());
     }
-    let result = run(common, plan, dismissals).and_then(|report| {
+    let result = run(common, plan, dismissals, phase).and_then(|report| {
         // Before the file, because the mutants are paid for and the disk can be full. A reader that went away changes
         // nothing.
         let _ = print(&summary::write(&report, &out));
@@ -303,11 +334,13 @@ fn run(
     common: Common,
     plan: Option<(Kind, PathBuf)>,
     dismissals: Option<&Path>,
+    phase: Phase,
 ) -> Result<Report> {
     let interrupt = Interrupt::install()?;
     let repo = Repo::open(&common.repo, interrupt.clone())?;
     let (base, head, commits) = find_commits(&repo, &common)?;
-    let again = command_again(&common, plan.as_ref(), dismissals, &base, &head);
+    let mut again = command_again(&common, plan.as_ref(), dismissals, &base, &head);
+    again.extend(phase.flag().map(str::to_owned));
     let mut uncommitted = repo.uncommitted(&head);
     if let Some(config) = &common.config {
         // This one is used as it is.
@@ -336,9 +369,15 @@ fn run(
         interrupt,
         jobs: usize::from(common.jobs),
         plan,
+        phase,
     };
     let mut report = Run::new(inputs).execute()?;
     report.config = config_info;
+    if report.verdict == Verdict::Planned {
+        // The next step of a finished plan is to test it.
+        again.retain(|arg| arg != "--plan-only");
+        again.push("--replay-only".to_owned());
+    }
     report.next = summary::next_step(&report).map(|action| Next {
         action,
         open_mutants: open_mutants(&report),
