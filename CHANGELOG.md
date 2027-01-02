@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `lazy_baseline = true` in a target runs later `test` commands on the clean code only when a mutant needs them, so a slow full suite is skipped when faster tests catch every mutant. It applies with `--jobs 1`.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed

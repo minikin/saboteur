@@ -91,6 +91,9 @@ pub struct Target {
     pub test: Vec<Vec<String>>,
     #[serde(default)]
     pub narrow_test: Option<Vec<String>>,
+    /// Later test commands run on the clean code only when a mutant gets that far.
+    #[serde(default)]
+    pub lazy_baseline: bool,
     pub evidence: Evidence,
     /// Test files that `advise` may show to the generator. `check` never reads this.
     pub tests: Option<Vec<Pattern>>,

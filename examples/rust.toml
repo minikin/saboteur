@@ -27,6 +27,8 @@ test = [
   ["cargo", "nextest", "run", "--workspace", "-E", "test(/^{module}::/)"],
   ["cargo", "nextest", "run", "--workspace"],
 ]
+# When CI already runs the full suite, run it on the clean code only once a mutant needs it.
+# lazy_baseline = true
 # On retries and CI replays, run the remembered killer test before `test`.
 narrow_test = ["cargo", "nextest", "run", "--workspace", "-E", "test(={test})"]
 evidence = { format = "exit-code", killed = [100], no_tests = [4] }

@@ -142,7 +142,7 @@ Easy to miss:
 - Put test files, lock files, `saboteur.toml`, and folders for new tests in `ignore` — never code that ships.
 - Commands are argv arrays, not shell strings; use `["sh", "-c", "..."]` for pipes or shell variables (never pass `{test}` to `sh -c`).
 - `killed` lists only exit codes meaning "a test failed". Leave out `check` only when build failures have a distinct exit code; otherwise broken builds count as kills.
-- `normalize` is optional. Commands in `check`, `test` and `normalize` can use `{file}`, `{dir}`, `{stem}`, `{loader}`, and (in `test` and `narrow_test`) `{report}`. `narrow_test` uses `{test}` to run the remembered killer test first on retries.
+- `normalize` is optional. Commands in `check`, `test` and `normalize` can use `{file}`, `{dir}`, `{stem}`, `{loader}`, and (in `test` and `narrow_test`) `{report}`. `narrow_test` uses `{test}` to run the remembered killer test first on retries. `lazy_baseline = true` delays the clean run of later `test` commands until a mutant needs them, with `--jobs 1` only.
 - Tests run in a clean clone containing only committed files. Build untracked dependencies with `setup = [{ run = ["npm", "ci"], inputs = ["package-lock.json"] }]`.
 - Python: activate the virtualenv first. With an editable install on a `src/` layout, set `PYTHONPATH = "src"` so tests do not import the unmutated checkout.
 
