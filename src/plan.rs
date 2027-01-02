@@ -176,12 +176,11 @@ fn in_line_endings_of(
     (search, replace)
 }
 
-/// Where the text occurs. A copy in hidden lines does not count, because a new test may repeat the code.
-fn place(
+/// Every start of the text, also where two of them overlap.
+fn starts(
     text: &str,
     search: &str,
-    hidden: &Lines,
-) -> Result<usize, &'static str> {
+) -> Vec<usize> {
     let mut all = Vec::new();
     let mut from = 0;
     while let Some(found) = text[from..].find(search) {
@@ -192,8 +191,29 @@ fn place(
                 .next()
                 .map_or(1, char::len_utf8);
     }
-    let is_visible = |at: &&usize| !hidden.contains(&(text[..**at].matches('\n').count() + 1));
-    let visible: Vec<usize> = all.iter().filter(is_visible).copied().collect();
+    all
+}
+
+fn is_visible(
+    text: &str,
+    at: usize,
+    hidden: &Lines,
+) -> bool {
+    !hidden.contains(&(text[..at].matches('\n').count() + 1))
+}
+
+/// Where the text occurs. A copy in hidden lines does not count, because a new test may repeat the code.
+fn place(
+    text: &str,
+    search: &str,
+    hidden: &Lines,
+) -> Result<usize, &'static str> {
+    let all = starts(text, search);
+    let visible: Vec<usize> = all
+        .iter()
+        .copied()
+        .filter(|&at| is_visible(text, at, hidden))
+        .collect();
     match (visible.as_slice(), all.as_slice()) {
         ([at], _) => Ok(*at),
         ([], [_]) => Err("outside_changed_lines"),
@@ -212,9 +232,9 @@ pub fn is_gone(
         Err("search_not_found" | "outside_changed_lines") => true,
         Err("search_not_unique") => {
             let (search, _) = in_line_endings_of(text, mutant);
-            let line = |at: usize| text[..at].matches('\n').count() + 1;
-            text.match_indices(&search)
-                .all(|(at, _)| hidden.contains(&line(at)))
+            !starts(text, &search)
+                .into_iter()
+                .any(|at| is_visible(text, at, hidden))
         },
         _ => false,
     }
@@ -465,6 +485,13 @@ mod tests {
         assert!(!is_gone(&mutant, text, &Lines::from([1])));
         assert!(!is_gone(&mutant, text, &Lines::from([1, 2])));
         assert!(!is_gone(&edit("a", "a"), "c", &Lines::new()));
+        // The copies overlap, and only the first and the last start on hidden lines.
+        let overlapping = edit("a\na\na", "b");
+        assert!(!is_gone(
+            &overlapping,
+            "a\na\na\na\na\na\n",
+            &Lines::from([1, 4])
+        ));
     }
 
     #[test]
