@@ -6,6 +6,8 @@ Most of a run is your own build and tests. In `check`, the command that catches 
 
 `test` is a list, and it stops at the first command that fails. Put a fast command for the changed module first and the full suite last, as in [`examples/rust.toml`](../examples/rust.toml). A fast command also makes the second run of each kill cheap.
 
+Set `lazy_baseline = true` in the target when CI already runs the full suite. Saboteur then runs a later `test` command on the clean code only once a mutant needs it, so a change whose mutants all fail the fast tests never waits for the full suite. This works with `--jobs 1`. See [Configuration](config.md).
+
 When a mutant is killed, `mutants.json` records `killer_test` (the first failed test name) and `killer_command` (the index in `test`). On retries and CI replays, saboteur runs `narrow_test` first when configured, substituting `{test}` from `killer_test`. Two kills finish without running `test`. If `narrow_test` passes, finds no tests, or flakes, saboteur falls back to `test` starting with the remembered `killer_command`.
 
 Two runs are skipped when they cannot change the result. Once a mutant has survived, one failure is enough for the others. And `check` leaves out the last run of the clean tests, because the run fails anyway. When that confirmation run happens with `--jobs 1`, it re-runs only the `test` and `narrow_test` commands that caught a mutant, so kills from a narrow or fast module test never trigger the full suite at the end. With more than one job, it confirms every `test` command alongside any `narrow_test` that caught a mutant, which detects lasting interference between parallel jobs. `advise` never repeats a kill, and it runs the same clean confirmation when any mutant is killed or fails to build.

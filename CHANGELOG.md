@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lazy_baseline = true` in a target runs later `test` commands on the clean code only when a mutant needs them, so a slow full suite is skipped when faster tests catch every mutant. It applies with `--jobs 1`.
 - `check --plan-only` saves mutants without running `setup`, `check`, `test` or `narrow_test`, and ends with the verdict `PLANNED`.
 - `check --replay-only` tests saved mutants and never calls the generator. A missing or stale plan ends in `BLOCKED` with the stage `plan`.
 

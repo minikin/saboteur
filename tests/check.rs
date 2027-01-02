@@ -5674,6 +5674,141 @@ fn a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run
     assert_eq!(runs.lines().count(), 1, "{runs}");
 }
 
+/// A config with `lazy_baseline`, a first test command and a slow second one that notes which code it saw.
+fn lazy_config(
+    lab: &Lab,
+    first: &str,
+    slow: &str,
+) -> PathBuf {
+    let note = format!(
+        "grep -o -- '-l. .' src/limit.sh >> {}",
+        lab.path("slow").display()
+    );
+    lab.config_with(
+        "test = [[\"sh\", \"test.sh\"]]",
+        &format!(
+            "lazy_baseline = true\ntest = [[\"sh\", \"-c\", \"{first}\"], [\"sh\", \"-c\", \"{note}; {slow}\"]]"
+        ),
+    )
+}
+
+fn slow_runs(lab: &Lab) -> String {
+    fs::read_to_string(lab.path("slow")).unwrap_or_default()
+}
+
+#[test]
+fn a_lazy_baseline_leaves_out_a_test_command_that_no_mutant_needs() {
+    let lab = Lab::new();
+    let config = lazy_config(&lab, "sh test.sh", "exit 1");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!((code, slow_runs(&lab).as_str()), (0, ""), "{report:#}");
+}
+
+#[test]
+fn a_lazy_baseline_shows_the_clean_code_to_a_later_command_before_the_mutant() {
+    let lab = Lab::new();
+    let config = lazy_config(&lab, "exit 0", "sh test.sh");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["kills_confirmed"]),
+        (0, &json!(true)),
+        "{report:#}"
+    );
+    assert_eq!(
+        slow_runs(&lab),
+        "-lt 3\n-le 3\n-le 3\n-lt 2\n-lt 2\n-lt 3\n"
+    );
+}
+
+#[test]
+fn a_later_command_that_fails_on_clean_code_blocks_with_a_lazy_baseline() {
+    let lab = Lab::new();
+    let config = lazy_config(&lab, "exit 0", "exit 1");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+    assert_eq!(slow_runs(&lab), "-lt 3\n");
+}
+
+#[test]
+fn a_lazy_baseline_goes_on_until_a_command_runs_a_test() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[mutant("-lt 3", "-lt 3 (")]));
+    let config = lazy_config(&lab, "exit 4", "exit 1");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_lazy_baseline_changes_nothing_for_baseline_and_for_parallel_jobs() {
+    let lab = Lab::new();
+    let config = lazy_config(&lab, "sh test.sh", "exit 0");
+    let mut command = lab.command("baseline");
+    command.arg("--config").arg(&config);
+    let (code, report) = lab.finish(command);
+    assert_eq!(
+        (code, slow_runs(&lab).as_str()),
+        (0, "-lt 3\n"),
+        "{report:#}"
+    );
+
+    // The failure comes before any mutant, and not from the confirmation after them.
+    let config = lazy_config(&lab, "sh test.sh", "exit 1");
+    let mut command = lab.command("check");
+    command.arg("--config").arg(&config).args(["--jobs", "2"]);
+    let (code, report) = lab.finish(command);
+    assert_eq!(
+        (code, &report["failure"]["stage"], &report["mutants"]),
+        (4, &json!("baseline"), &json!([])),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_lazy_baseline_runs_every_command_after_an_unclear_result() {
+    let lab = Lab::new();
+    lab.generator(&answer(&[mutant("-lt 3 ]", "-lt 3 ]; exit 7")]));
+    let config = lazy_config(&lab, "sh test.sh", "exit 1");
+    let (code, report) = lab.check_with(&config);
+    assert_eq!(
+        (code, &report["failure"]["stage"], slow_runs(&lab).as_str()),
+        (4, &json!("baseline"), "-lt 3\n"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_lazy_baseline_runs_every_command_of_a_target_without_mutants() {
+    let lab = Lab::new();
+    git(&lab.repo(), &["checkout", "-q", "main~1"]);
+    fs::create_dir(lab.repo().join("b")).unwrap();
+    lab.write("b/a.sh", "echo b\n");
+    lab.write("b/z.sh", "echo b\n");
+    lab.config(
+        "[[target]]\nname = \"b\"\ninclude = [\"b/*.sh\"]\nlazy_baseline = true\n\
+         test = [[\"true\"], [\"false\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+    lab.commit();
+    git(&lab.repo(), &["checkout", "-qB", "main"]);
+    lab.write("src/limit.sh", HEAD);
+    lab.write("test.sh", TEST);
+    fs::remove_file(lab.repo().join("b/a.sh")).unwrap();
+    lab.commit();
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["failure"]["stage"]),
+        (4, &json!("baseline")),
+        "{report:#}"
+    );
+}
+
 #[test]
 fn an_open_survivor_runs_before_earlier_kills_and_saves_their_second_runs() {
     let lab = Lab::new();

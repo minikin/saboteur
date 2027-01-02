@@ -3,128 +3,68 @@
   "kind": "check",
   "generator": "grok-4.7",
   "files": {
+    "src/config.rs": {
+      "key": "860887232d77bd6c8bc9d3c2d7b4245d64d8f6ab64250a76f3df6c158f8626dc",
+      "mutants": []
+    },
     "src/engine.rs": {
-      "key": "57733d3b04b3a05a830dc26c3fc6d52e1cbb5cd359e7abdeb607ecab8ad81dac",
-      "mutants": [
-        {
-          "file": "src/engine.rs",
-          "search": "        if inputs.phase != Phase::Plan {\n            worker.set_up(self.subjects.iter().chain(&self.beside), deadline)?;\n        }",
-          "replace": "        if inputs.phase == Phase::Plan {\n            worker.set_up(self.subjects.iter().chain(&self.beside), deadline)?;\n        }",
-          "rationale": "Workspace setup is skipped for a full check and a replay, and it runs only for plan-only.",
-          "open": false,
-          "killer_test": "saboteur::check a_bad_generator_blocks",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "        if self.inputs.phase != Phase::Replay || missing.is_empty() {\n            return Ok(());\n        }",
-          "replace": "        if self.inputs.phase == Phase::Replay || missing.is_empty() {\n            return Ok(());\n        }",
-          "rationale": "A replay with no saved mutants for the changed code no longer fails, and a normal run fails when mutants are missing.",
-          "open": false,
-          "killer_test": "saboteur::check a_bad_generator_blocks",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "        if self.inputs.phase == Phase::Plan {\n            return self.usable.get(&target).copied().unwrap_or(0) < result.needed;\n        }",
-          "replace": "        if self.inputs.phase == Phase::Plan {\n            return self.usable.get(&target).copied().unwrap_or(0) <= result.needed;\n        }",
-          "rationale": "A plan-only target that already has enough usable mutants is still treated as short.",
-          "open": false,
-          "killer_test": "saboteur::check plan_only_saves_mutants_without_running_the_project_and_replay_only_tests_them",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "        crate::report::write_json(plan_path, &self.plan)?;\n        self.test_mutants(crew, &self.planned(), &mut BTreeMap::new())?;\n        // A replay cannot ask for more.\n        self.top_up(crew)",
-          "replace": "        crate::report::write_json(plan_path, &self.plan)?;\n        // A replay cannot ask for more.\n        self.top_up(crew)",
-          "rationale": "Plan-only never screens the saved mutants, so usable counts and kept survivors stay empty.",
-          "open": false,
-          "killer_test": "saboteur::check a_survivor_outside_the_changed_lines_stays_in_its_file",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "        self.kept_open.extend(open.map(|task| task.result.clone()));\n        for task in tasks.iter().filter(|task| !task.dismissed) {\n            *self\n                .usable",
-          "replace": "        self.kept_open.extend(open.map(|task| task.result.clone()));\n        for task in tasks.iter().filter(|task| task.dismissed) {\n            *self\n                .usable",
-          "rationale": "Plan-only counts dismissed mutants as usable and ignores the mutants that a replay can still test.",
-          "open": false,
-          "killer_test": "saboteur::check plan_only_asks_for_more_when_too_few_mutants_are_usable",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        }
-      ]
-    },
-    "src/main.rs": {
-      "key": "2b592f17b1a313bdd7b35f866050ddf8a29c3dae461156a55bb7502356dca2a2",
-      "mutants": [
-        {
-          "file": "src/main.rs",
-          "search": "        match (self.plan_only, self.replay_only) {\n            (true, _) => Phase::Plan,\n            (_, true) => Phase::Replay,\n            _ => Phase::Both,\n        }",
-          "replace": "        match (self.plan_only, self.replay_only) {\n            (true, _) => Phase::Both,\n            (_, true) => Phase::Replay,\n            _ => Phase::Both,\n        }",
-          "rationale": "--plan-only still runs setup and tests instead of only writing the mutants.",
-          "open": false,
-          "killer_test": "saboteur::check a_failed_generator_blocks_plan_only",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/main.rs",
-          "search": "            Some((Kind::Check, plan)),\n            dismissals.as_deref(),\n            phase.phase(),\n        ),",
-          "replace": "            Some((Kind::Check, plan)),\n            dismissals.as_deref(),\n            Phase::Both,\n        ),",
-          "rationale": "check ignores --plan-only and --replay-only and always runs the full plan-and-test path.",
-          "open": false,
-          "killer_test": "saboteur::check a_failed_generator_blocks_plan_only",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/main.rs",
-          "search": "    if report.verdict == Verdict::Planned {\n        // The next step of a finished plan is to test it.\n        again.retain(|arg| arg != \"--plan-only\");\n        again.push(\"--replay-only\".to_owned());\n    }",
-          "replace": "    if report.verdict != Verdict::Planned {\n        // The next step of a finished plan is to test it.\n        again.retain(|arg| arg != \"--plan-only\");\n        again.push(\"--replay-only\".to_owned());\n    }",
-          "rationale": "A finished plan keeps --plan-only in the next command, while every other verdict is rewritten to --replay-only.",
-          "open": false,
-          "killer_test": "saboteur::check a_failed_generator_blocks_plan_only",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/main.rs",
-          "search": "        again.retain(|arg| arg != \"--plan-only\");\n        again.push(\"--replay-only\".to_owned());",
-          "replace": "        again.retain(|arg| arg != \"--plan-only\");",
-          "rationale": "After a finished plan the next command drops --plan-only but never adds --replay-only.",
-          "open": false,
-          "killer_test": "saboteur::check plan_only_saves_mutants_without_running_the_project_and_replay_only_tests_them",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        }
-      ]
-    },
-    "src/stop.rs": {
-      "key": "650fa69dee15e5ac3576d0a41961de556aa58d987f2f76c74657617ae51e7073",
+      "key": "56a51e5a007a5e5ced84eea74a174c0dd87f673cd26b0475e0176bdeb802383d",
       "mutants": []
     },
-    "src/summary.rs": {
-      "key": "6eb84d1ab1d9894ba7f29bc989ad1c041aea9ce6b3ac0646901be2ffd29dd930",
+    "src/worker.rs": {
+      "key": "11c75bb04ce16c49c921f2d7efa4a905c40c19d24b8cdb3efd095d2ab34adfc2",
       "mutants": [
         {
-          "file": "src/summary.rs",
-          "search": "        (Verdict::Planned, _) => {\n            \"test the mutants with --replay-only and the same --plan. Nothing was tested yet\"\n        },",
-          "replace": "        (Verdict::Timeout, _) => {\n            \"test the mutants with --replay-only and the same --plan. Nothing was tested yet\"\n        },",
-          "rationale": "A planned run no longer tells the user to test the saved mutants with --replay-only.",
+          "file": "src/worker.rs",
+          "search": "        let lazy = self.config.targets[subject.target].lazy_baseline && self.alone.is_none();",
+          "replace": "        let lazy = self.config.targets[subject.target].lazy_baseline || self.alone.is_none();",
+          "rationale": "Lazy baseline is enabled for parallel workers even when the target did not set lazy_baseline.",
           "open": false,
-          "killer_test": "saboteur::check plan_only_saves_mutants_without_running_the_project_and_replay_only_tests_them",
+          "killer_test": "saboteur::check a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "            let ran = self.prove_test(subject, template, &key, deadline)?;\n            if only_first && ran {\n                break;\n            }",
+          "replace": "            let ran = self.prove_test(subject, template, &key, deadline)?;\n            if only_first {\n                break;\n            }",
+          "rationale": "prove_first stops after the first test command even when that command found no test.",
+          "open": false,
+          "killer_test": "saboteur::check a_lazy_baseline_goes_on_until_a_command_runs_a_test",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "        self.prove_test(subject, template, &key, started + self.clock.baseline_left)?;\n        self.clock.spend(started.elapsed());\n        self.put(subject, text)?;\n        out_of_time(self.clock.deadline)",
+          "replace": "        self.prove_test(subject, template, &key, started + self.clock.baseline_left)?;\n        self.clock.spend(started.elapsed());\n        out_of_time(self.clock.deadline)",
+          "rationale": "After a late clean run, the mutant text is not written back, so later tests judge the clean file.",
+          "open": false,
+          "killer_test": "saboteur::check a_lazy_baseline_shows_the_clean_code_to_a_later_command_before_the_mutant",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "        let key = (subject.target, argv);\n        if self.tests.contains_key(&key) {\n            return Ok(());\n        }\n        let started = Instant::now();",
+          "replace": "        let key = (subject.target, argv);\n        if !self.tests.contains_key(&key) {\n            return Ok(());\n        }\n        let started = Instant::now();",
+          "rationale": "prove_late skips the clean run for commands that were never proven and re-runs ones that already were.",
+          "open": false,
+          "killer_test": "saboteur::check a_later_command_that_fails_on_clean_code_blocks_with_a_lazy_baseline",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/worker.rs",
+          "search": "            let (elapsed, ran) = self.clean_test(subject, template, left(deadline))?;\n            if ran {\n                self.tested.insert(subject.target);\n            } else {\n                self.empty.insert(key.clone());\n            }",
+          "replace": "            let (elapsed, ran) = self.clean_test(subject, template, left(deadline))?;\n            if !ran {\n                self.tested.insert(subject.target);\n            } else {\n                self.empty.insert(key.clone());\n            }",
+          "rationale": "A command that ran tests is recorded as empty, and a command that found no test marks the target as tested.",
+          "open": false,
+          "killer_test": "saboteur::check a_lazy_baseline_goes_on_until_a_command_runs_a_test",
           "killer_command": 1,
           "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]
-    },
-    "src/verdict.rs": {
-      "key": "345a3e8573825ae7ed137a1bf5aaf80de374bd849ae11f385a596a4a59fece37",
-      "mutants": []
     }
   }
 }

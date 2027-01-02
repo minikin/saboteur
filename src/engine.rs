@@ -1930,7 +1930,10 @@ fn prove_one_of_each_target(
     say("building and testing the clean code");
     let mut targets = BTreeSet::new();
     let first = subjects.iter().filter(|s| targets.insert(s.target));
-    for subject in first.chain(beside) {
+    for subject in first {
+        worker.prove_first(subject)?;
+    }
+    for subject in beside {
         worker.prove(subject)?;
     }
     say("the clean code passes its tests");
