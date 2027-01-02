@@ -72,6 +72,8 @@ pub struct Spec<'a> {
     pub cwd: &'a Path,
     /// `Some` starts from an empty environment.
     pub only_env: Option<&'a [String]>,
+    /// Inherited variables that the child does not get.
+    pub hide_env: &'a [String],
     pub env: &'a [(String, OsString)],
     pub stdin: Option<&'a [u8]>,
     pub limit: Duration,
@@ -188,6 +190,9 @@ fn prepare(
         for name in &*INHERITED_GIT_ENV {
             command.env_remove(name);
         }
+        for name in spec.hide_env {
+            command.env_remove(name);
+        }
     }
     command.envs(spec.env.iter().map(|(k, v)| (k, v)));
     Ok(command)
@@ -271,6 +276,7 @@ mod tests {
             argv: &argv,
             cwd: Path::new("/"),
             only_env: None,
+            hide_env: &[],
             env: &[],
             stdin: Some(b"in"),
             limit,
@@ -305,6 +311,7 @@ mod tests {
             argv: &argv,
             cwd: Path::new("/"),
             only_env: None,
+            hide_env: &[],
             env: &env,
             stdin: None,
             limit: Duration::from_secs(5),

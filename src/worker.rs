@@ -80,6 +80,7 @@ type TestRun = (Outcome, Output, Vec<String>);
 
 pub struct Worker {
     config: Arc<Config>,
+    hidden_env: Vec<String>,
     interrupt: Interrupt,
     workspace: Workspace,
     /// Its own folder for temporary files, when other workers run at the same time.
@@ -142,6 +143,7 @@ impl Worker {
             .transpose()
             .map_err(|e| internal("temporary folder", e))?;
         Ok(Self {
+            hidden_env: config.generator.hidden_env(),
             config,
             interrupt,
             workspace,
@@ -543,6 +545,7 @@ impl Worker {
                 argv,
                 cwd,
                 only_env: None,
+                hide_env: &self.hidden_env,
                 env: &env,
                 stdin,
                 limit,

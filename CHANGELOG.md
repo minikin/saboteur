@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `generator.hide_env` lists environment variables that the commands of a target do not inherit.
+
+### Changed
+
+- The commands of a target no longer inherit secret-looking variables from `generator.pass_env`, such as `OPENAI_API_KEY`. Set `hide_env = []` to keep them.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed
