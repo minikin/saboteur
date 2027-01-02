@@ -142,7 +142,7 @@ Easy to miss:
 - Put test files, lock files, `saboteur.toml`, and folders for new tests in `ignore` — never code that ships.
 - Commands are argv arrays, not shell strings; use `["sh", "-c", "..."]` for pipes or shell variables (never pass `{test}` to `sh -c`).
 - `killed` lists only exit codes meaning "a test failed". Leave out `check` only when build failures have a distinct exit code; otherwise broken builds count as kills.
-- `normalize` is optional. Commands in `check`, `test` and `normalize` can use `{file}`, `{dir}`, `{stem}`, `{loader}`, and (in `test` and `narrow_test`) `{report}`. `narrow_test` uses `{test}` to run the remembered killer test first on retries.
+- `normalize` is optional. Commands in `check`, `test` and `normalize` can use `{file}`, `{dir}`, `{stem}`, `{loader}`, and (in `test` and `narrow_test`) `{report}`. `narrow_test` uses `{test}` to run the remembered killer test first on retries. `lazy_baseline = true` delays the clean run of later `test` commands until a mutant needs them, with `--jobs 1` only.
 - Tests run in a clean clone containing only committed files. Build untracked dependencies with `setup = [{ run = ["npm", "ci"], inputs = ["package-lock.json"] }]`.
 - Python: activate the virtualenv first. With an editable install on a `src/` layout, set `PYTHONPATH = "src"` so tests do not import the unmutated checkout.
 
@@ -183,6 +183,7 @@ saboteur check --config saboteur.toml --plan "$work/plan.json" --out "$work/repo
 | --- | --- | --- |
 | 0 | `PASS` | Done: enough mutants killed and none open |
 | 0 | `NOT_APPLICABLE` | Done, but nothing was tested — report that |
+| 0 | `PLANNED` | `--plan-only`: mutants saved, nothing tested; run `--replay-only` |
 | 1 | `SURVIVORS` | Go to step 6 |
 | 2 | `error:` | Bad arguments, config or plan file; no report written |
 | 3 | `TIMEOUT` | A mutant hung or time ran out; go to step 6 |
@@ -198,7 +199,7 @@ Each kill requires two failures of the same test command. Once a mutant survives
 2. Write a test asserting the right behavior. If the original code is actually wrong, stop and report the bug.
 3. Run the tests, commit the new test, and run `next.command` with the same `--plan` file so survivors stay until killed.
 
-For `timed_out`, add a fast-failing test that runs before the hanging one. If `flaky: true` appears, locate the flaky test and tell the person. If a mutant is truly equivalent, leave the verdict as `SURVIVORS` and give its `id` and reasoning to the person to [dismiss](https://github.com/minikin/saboteur/blob/main/docs/dismissals.md). For CI replay without an LLM, see [CI](https://github.com/minikin/saboteur/blob/main/docs/ci.md).
+For `timed_out`, add a fast-failing test that runs before the hanging one. If `flaky: true` appears, locate the flaky test and tell the person. If a mutant is truly equivalent, leave the verdict as `SURVIVORS` and give its `id` and reasoning to the person to [dismiss](https://github.com/minikin/saboteur/blob/main/docs/dismissals.md). For CI replay without an LLM, see [CI](https://github.com/minikin/saboteur/blob/main/docs/ci.md). `saboteur check --plan-only` only saves mutants and `saboteur check --replay-only` only tests them; stage `plan` means the plan is missing or stale.
 
 ## Optional: ask what the tests miss
 

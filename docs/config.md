@@ -32,6 +32,7 @@ check = ["./node_modules/.bin/tsc", "--noEmit"] # optional, drops mutants that d
 check_rejects = 'error TS\d+'       # output that blames the mutant and not the machine
 normalize = ["..."]                 # optional, reads code on stdin and prints it without comments and spacing
 test = [["..."], ["..."]]           # run in order until one fails, see below
+lazy_baseline = false               # optional, `true` delays the clean run of later `test` commands, see below
 narrow_test = ["..."]               # optional, runs first on retries and CI replays with `{test}`
 evidence = { format = "exit-code", killed = [1], no_tests = [5] }
 prompt_hints = ["One sentence about this code base"]
@@ -43,6 +44,8 @@ The commands of a target inherit the environment, except `GIT_*` variables and t
 Leave out `check` only when your test runner has its own exit code for code that does not build. If it uses the same code as for a failed test, a mutant that does not even compile counts as killed. The check must build the tests too, for example `cargo test --no-run`.
 
 In `check`, a mutant counts as killed only when the same `test` command fails twice. If it passes the second time, saboteur goes on with the next command. When no command is left, the mutant survived. A `check` command that rejects a mutant runs twice as well, and a test command that crashes gets a second try. The second run is skipped once a mutant has survived, and in `advise`. `check` does not run again in between, so a test command must work twice after one `check`.
+
+Normally every `test` command runs on the clean code before the first mutant. With `lazy_baseline = true`, saboteur stops there after the first command that ran a test. A later command runs on the clean code once, just before the first mutant that needs it, and never when no mutant gets that far. That clean run counts against `baseline_secs`. Use this only when something else, such as CI, runs the full suite, because a later command that fails on the clean code goes unnoticed when the earlier ones catch every mutant. `saboteur baseline`, `--jobs` above 1, targets in which no line can be mutated, and the clean run after an unclear result still run every command.
 
 When `narrow_test` is set and `mutants.json` remembers `killer_test` from a previous kill, saboteur runs `narrow_test` before `test`. It must include `{test}` (and `{report}` as well when `evidence.format` is `"jest-json"`), and it must select only from the same tests that `test` runs (never a wider set such as ignored or nightly tests). Changing `test` in `saboteur.toml` invalidates remembered `killer_test` entries (the hash covers the `test` command list, not the contents of scripts those commands invoke). Two failures of `narrow_test` kill the mutant without running `test`, and clean confirmation at the end re-runs the used `narrow_test` commands too. If `narrow_test` passes, finds no tests, or cannot expand `{test}`, saboteur falls back to `test`, trying any remembered `killer_command` index first.
 

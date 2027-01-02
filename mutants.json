@@ -1,110 +1,68 @@
 {
   "schema": 1,
   "kind": "check",
-  "generator": "claude-sonnet-5-6",
+  "generator": "grok-4.7",
   "files": {
-    "src/engine.rs": {
-      "key": "a7dd5849242827eced89957ed64b678eaceff2a56fcf3544b70618a28bcb5ea9",
-      "mutants": [
-        {
-          "file": "src/engine.rs",
-          "search": "            self.confirm_failed = true;\n            return Err(err);",
-          "replace": "            return Err(err);",
-          "rationale": "A failed clean confirmation is no longer recorded, so narrow killers that also fail on clean code are not rejected.",
-          "open": false,
-          "killer_test": "saboteur::check unconfirmed_narrow_test_clears_remembered_killer_for_next_run",
-          "killer_command": 1
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "    if confirm == Confirm::Passed {\n        saved.open = false;",
-          "replace": "    if confirm != Confirm::Failed {\n        saved.open = false;",
-          "rationale": "A survivor is closed even when the kill was never confirmed because confirmation was skipped.",
-          "open": false,
-          "killer_test": "saboteur::bin/saboteur engine::tests::update_saved_mutant_preserves_and_clears_killer_fields",
-          "killer_command": 0
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "        if saved.killer_tests_hash.as_deref() == Some(target_tests_hash(target).as_str()) {",
-          "replace": "        if saved.killer_tests_hash.is_some() {",
-          "rationale": "A remembered killer is reused even after the target's test commands changed.",
-          "open": false,
-          "killer_test": "saboteur::check dropping_a_test_command_invalidates_remembered_killer_test",
-          "killer_command": 1
-        },
-        {
-          "file": "src/engine.rs",
-          "search": "    } else if outcome.first_failed.is_some()\n        && outcome.first_failed == saved.rejected_narrow.as_deref()\n    {\n        saved.killer_test = None;",
-          "replace": "    } else if outcome.first_failed.is_some()\n        && outcome.first_failed == saved.rejected_narrow.as_deref()\n    {\n        saved.killer_test = None;\n        saved.rejected_narrow = None;",
-          "rationale": "The rejected narrow test name is forgotten when the same test fails again, so it can be remembered as the killer next time.",
-          "open": false,
-          "killer_test": "saboteur::bin/saboteur engine::tests::update_saved_mutant_rejects_failed_narrow_name_until_renamed",
-          "killer_command": 0
-        }
-      ]
+    "src/config.rs": {
+      "key": "860887232d77bd6c8bc9d3c2d7b4245d64d8f6ab64250a76f3df6c158f8626dc",
+      "mutants": []
     },
-    "src/plan.rs": {
-      "key": "836a988bb9d783b6e85d11bf4dd9d5e6a721246e509e592bdb5ecf28917ae871",
-      "mutants": [
-        {
-          "file": "src/plan.rs",
-          "search": "                known.open = true;\n                known.clear_killer();",
-          "replace": "                known.open = true;",
-          "rationale": "A known mutant that absorbs a survivor keeps its stale killer information.",
-          "open": false,
-          "killer_test": "saboteur::bin/saboteur plan::tests::a_second_copy_never_closes_a_survivor",
-          "killer_command": 0
-        }
-      ]
+    "src/engine.rs": {
+      "key": "56a51e5a007a5e5ced84eea74a174c0dd87f673cd26b0475e0176bdeb802383d",
+      "mutants": []
     },
     "src/worker.rs": {
-      "key": "d6a5f9083c0883fc7ffdfbe0094a93bf23b5a60e51b680eac4f798ac5c22c8e8",
+      "key": "11c75bb04ce16c49c921f2d7efa4a905c40c19d24b8cdb3efd095d2ab34adfc2",
       "mutants": [
         {
           "file": "src/worker.rs",
-          "search": "self.alone.is_some() || used_tests.contains(key)",
-          "replace": "self.alone.is_none() || used_tests.contains(key)",
-          "rationale": "Inverts the parallel-run condition, so every test is confirmed in the wrong mode.",
+          "search": "        let lazy = self.config.targets[subject.target].lazy_baseline && self.alone.is_none();",
+          "replace": "        let lazy = self.config.targets[subject.target].lazy_baseline || self.alone.is_none();",
+          "rationale": "Lazy baseline is enabled for parallel workers even when the target did not set lazy_baseline.",
           "open": false,
           "killer_test": "saboteur::check a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run",
-          "killer_command": 1
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         },
         {
           "file": "src/worker.rs",
-          "search": "self.alone.is_some() || used_tests.contains(key)",
-          "replace": "self.alone.is_some() && used_tests.contains(key)",
-          "rationale": "Requires both conditions, so used tests are skipped in serial runs and unused ones in parallel runs.",
+          "search": "            let ran = self.prove_test(subject, template, &key, deadline)?;\n            if only_first && ran {\n                break;\n            }",
+          "replace": "            let ran = self.prove_test(subject, template, &key, deadline)?;\n            if only_first {\n                break;\n            }",
+          "rationale": "prove_first stops after the first test command even when that command found no test.",
           "open": false,
-          "killer_test": "saboteur::check a_survivor_ends_the_need_for_second_runs_and_a_last_clean_run",
-          "killer_command": 1
+          "killer_test": "saboteur::check a_lazy_baseline_goes_on_until_a_command_runs_a_test",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         },
         {
           "file": "src/worker.rs",
-          "search": ".filter(|(key, _)| self.must_confirm(key, used_tests))",
-          "replace": ".filter(|(key, _)| used_tests.contains(key))",
-          "rationale": "The clean time estimate omits tests that parallel runs must also confirm.",
+          "search": "        self.prove_test(subject, template, &key, started + self.clock.baseline_left)?;\n        self.clock.spend(started.elapsed());\n        self.put(subject, text)?;\n        out_of_time(self.clock.deadline)",
+          "replace": "        self.prove_test(subject, template, &key, started + self.clock.baseline_left)?;\n        self.clock.spend(started.elapsed());\n        out_of_time(self.clock.deadline)",
+          "rationale": "After a late clean run, the mutant text is not written back, so later tests judge the clean file.",
           "open": false,
-          "killer_test": "saboteur::bin/saboteur worker::tests::clean_time_sums_all_tests_in_parallel_mode_and_only_used_when_alone",
-          "killer_command": 0
+          "killer_test": "saboteur::check a_lazy_baseline_shows_the_clean_code_to_a_later_command_before_the_mutant",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         },
         {
           "file": "src/worker.rs",
-          "search": "if self.must_confirm(&key, used_tests) && done.insert(key) {",
-          "replace": "if used_tests.contains(&key) && done.insert(key) {",
-          "rationale": "Confirmation ignores the parallel-run rule and reruns only the tests recorded as used.",
+          "search": "        let key = (subject.target, argv);\n        if self.tests.contains_key(&key) {\n            return Ok(());\n        }\n        let started = Instant::now();",
+          "replace": "        let key = (subject.target, argv);\n        if !self.tests.contains_key(&key) {\n            return Ok(());\n        }\n        let started = Instant::now();",
+          "rationale": "prove_late skips the clean run for commands that were never proven and re-runs ones that already were.",
           "open": false,
-          "killer_test": "saboteur::check parallel_confirmation_runs_unused_test_commands_to_catch_clashes",
-          "killer_command": 1
+          "killer_test": "saboteur::check a_later_command_that_fails_on_clean_code_blocks_with_a_lazy_baseline",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         },
         {
           "file": "src/worker.rs",
-          "search": "if self.must_confirm(&key, used_tests) && done.insert(key) {",
-          "replace": "if self.must_confirm(&key, used_tests) || done.insert(key) {",
-          "rationale": "Breaks deduplication and the confirmation filter, so tests are rerun repeatedly or when not needed.",
+          "search": "            let (elapsed, ran) = self.clean_test(subject, template, left(deadline))?;\n            if ran {\n                self.tested.insert(subject.target);\n            } else {\n                self.empty.insert(key.clone());\n            }",
+          "replace": "            let (elapsed, ran) = self.clean_test(subject, template, left(deadline))?;\n            if !ran {\n                self.tested.insert(subject.target);\n            } else {\n                self.empty.insert(key.clone());\n            }",
+          "rationale": "A command that ran tests is recorded as empty, and a command that found no test marks the target as tested.",
           "open": false,
-          "killer_test": "saboteur::check a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run",
-          "killer_command": 1
+          "killer_test": "saboteur::check a_lazy_baseline_goes_on_until_a_command_runs_a_test",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]
     }

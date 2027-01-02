@@ -90,6 +90,8 @@ pub struct Worker {
     checked: BTreeSet<Key>,
     /// Test commands that pass on the clean code, and how long they took.
     tests: BTreeMap<Key, Duration>,
+    /// Those of them that found no test.
+    empty: BTreeSet<Key>,
     /// Test commands that killed or crashed on at least one mutant.
     pub killer_tests: BTreeSet<Key>,
     /// Narrow killer tests `(subject.path, killer_test)` that killed or crashed on at least one mutant.
@@ -151,6 +153,7 @@ impl Worker {
             clock,
             checked: BTreeSet::new(),
             tests: BTreeMap::new(),
+            empty: BTreeSet::new(),
             killer_tests: BTreeSet::new(),
             killer_narrows: BTreeSet::new(),
             tested: BTreeSet::new(),
@@ -201,12 +204,31 @@ impl Worker {
     pub fn forget(&mut self) {
         self.checked.clear();
         self.tests.clear();
+        self.empty.clear();
     }
 
     /// Build and test the clean code with every command a mutant in this file will need.
     pub fn prove(
         &mut self,
         subject: &Subject,
+    ) -> Result<()> {
+        self.prove_with(subject, false)
+    }
+
+    /// Like `prove`, but with `lazy_baseline` it stops at the first test command that runs a test. Workers side by side
+    /// prove everything together, so that clashes show before the first mutant.
+    pub fn prove_first(
+        &mut self,
+        subject: &Subject,
+    ) -> Result<()> {
+        let lazy = self.config.targets[subject.target].lazy_baseline && self.alone.is_none();
+        self.prove_with(subject, lazy)
+    }
+
+    fn prove_with(
+        &mut self,
+        subject: &Subject,
+        only_first: bool,
     ) -> Result<()> {
         let started = Instant::now();
         let deadline = started + self.clock.baseline_left;
@@ -230,16 +252,68 @@ impl Worker {
                 continue;
             };
             let key = (subject.target, argv);
-            if !self.tests.contains_key(&key) {
-                self.clean()?;
-                let (elapsed, ran) = self.clean_test(subject, template, left(deadline))?;
-                self.tests.insert(key, elapsed);
-                if ran {
-                    self.tested.insert(subject.target);
-                }
+            let ran = self.prove_test(subject, template, &key, deadline)?;
+            if only_first && ran {
+                break;
             }
         }
         self.clock.spend(started.elapsed());
+        Ok(())
+    }
+
+    /// Whether the command runs a test on the clean code.
+    fn prove_test(
+        &mut self,
+        subject: &Subject,
+        template: &[String],
+        key: &Key,
+        deadline: Instant,
+    ) -> Result<bool> {
+        if !self.tests.contains_key(key) {
+            self.clean()?;
+            let (elapsed, ran) = self.clean_test(subject, template, left(deadline))?;
+            if ran {
+                self.tested.insert(subject.target);
+            } else {
+                self.empty.insert(key.clone());
+            }
+            self.tests.insert(key.clone(), elapsed);
+        }
+        Ok(!self.empty.contains(key))
+    }
+
+    /// A command that `prove_first` left out meets the clean code before its first mutant.
+    fn prove_late(
+        &mut self,
+        subject: &Subject,
+        template: &[String],
+        text: &str,
+    ) -> Result<()> {
+        let Some(argv) = self.render(subject, template, None, None)? else {
+            return Ok(());
+        };
+        let key = (subject.target, argv);
+        if self.tests.contains_key(&key) {
+            return Ok(());
+        }
+        let started = Instant::now();
+        self.prove_test(subject, template, &key, started + self.clock.baseline_left)?;
+        self.clock.spend(started.elapsed());
+        self.put(subject, text)?;
+        out_of_time(self.clock.deadline)
+    }
+
+    fn put(
+        &mut self,
+        subject: &Subject,
+        text: &str,
+    ) -> Result<()> {
+        self.write(&subject.path, subject.target, text)?;
+        self.mutated = Some(Mutated {
+            path: subject.path.clone(),
+            target: subject.target,
+            clean_text: subject.head_text.clone(),
+        });
         Ok(())
     }
 
@@ -395,7 +469,7 @@ impl Worker {
         twice: bool,
         result: &mut MutantResult,
     ) -> Result<()> {
-        self.prove(subject)?;
+        self.prove_first(subject)?;
         out_of_time(self.clock.deadline)?;
         if self
             .mutated
@@ -404,13 +478,8 @@ impl Worker {
         {
             self.clean()?;
         }
-        self.write(&subject.path, subject.target, text)?;
-        self.mutated = Some(Mutated {
-            path: subject.path.clone(),
-            target: subject.target,
-            clean_text: subject.head_text.clone(),
-        });
-        match self.judge(subject, killer_test, killer_command, twice, result) {
+        self.put(subject, text)?;
+        match self.judge(subject, text, killer_test, killer_command, twice, result) {
             Ok(status) => {
                 result.status = status;
                 Ok(())
@@ -845,6 +914,7 @@ impl Worker {
     fn judge(
         &mut self,
         subject: &Subject,
+        text: &str,
         killer_test: Option<&str>,
         killer_command: Option<usize>,
         twice: bool,
@@ -858,7 +928,7 @@ impl Worker {
         {
             return Ok(status);
         }
-        self.run_full_tests(subject, killer_command, twice, result)
+        self.run_full_tests(subject, text, killer_command, twice, result)
     }
 
     fn try_narrow_test(
@@ -905,6 +975,7 @@ impl Worker {
     fn run_full_tests(
         &mut self,
         subject: &Subject,
+        text: &str,
         killer_command: Option<usize>,
         twice: bool,
         result: &mut MutantResult,
@@ -914,6 +985,7 @@ impl Worker {
         let order = test_command_order(target.test.len(), killer_command);
         let mut status = Status::NoTests;
         for cmd_idx in order {
+            self.prove_late(subject, &target.test[cmd_idx], text)?;
             let Some(((outcome, mut out, argv), key)) =
                 self.test_mutant_with(subject, &target.test[cmd_idx], None, twice, result)?
             else {
