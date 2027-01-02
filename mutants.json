@@ -3,76 +3,116 @@
   "kind": "check",
   "generator": "grok-4.7",
   "files": {
-    "src/config.rs": {
-      "key": "a736c89fc36bd109f3913490ea18439535477f6b06904236e734d9ac40a7e447",
-      "mutants": [
-        {
-          "file": "src/config.rs",
-          "search": "    pub fn hidden_env(&self) -> Vec<String> {\n        self.hide_env.clone().unwrap_or_else(|| {\n            let secret = self.pass_env.iter().filter(|name| looks_secret(name));\n            secret.cloned().collect()\n        })\n    }",
-          "replace": "    pub fn hidden_env(&self) -> Vec<String> {\n        self.hide_env.clone().unwrap_or_default()\n    }",
-          "rationale": "When hide_env is omitted, secret names in pass_env are no longer hidden from target commands.",
-          "open": false,
-          "killer_test": "saboteur::bin/saboteur config::tests::secrets_of_the_generator_are_hidden_unless_the_config_names_them",
-          "killer_command": 0,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/config.rs",
-          "search": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name.contains(word))",
-          "replace": "    WORDS.iter().any(|word| name.contains(word))",
-          "rationale": "Secret detection stays case-sensitive, so lowercase names such as api_key are treated as non-secret.",
-          "open": false,
-          "killer_test": "saboteur::bin/saboteur config::tests::secrets_of_the_generator_are_hidden_unless_the_config_names_them",
-          "killer_command": 0,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/config.rs",
-          "search": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name.contains(word))",
-          "replace": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name == word)",
-          "rationale": "A name is secret only when it equals a keyword, so API_KEY and GITHUB_TOKEN are no longer hidden.",
-          "open": false
-        }
-      ]
-    },
     "src/engine.rs": {
-      "key": "eb396dc203c056544efb3fab9c09426adc8d832729677d33c591e78e3ffcee81",
-      "mutants": []
-    },
-    "src/exec.rs": {
-      "key": "d06aecb376dc9fad1ac72fb211b6cbb42ec9a76bed0d5efe8b2c2a9fc3d884cd",
+      "key": "7da0a30b4fbd4fb724f924b56ab4ea28809bdd0e8ca1022aefc0bc5efebc5877",
       "mutants": [
         {
-          "file": "src/exec.rs",
-          "search": "        for name in spec.hide_env {\n            command.env_remove(name);\n        }",
-          "replace": "        for name in spec.hide_env {\n            let _ = name;\n        }",
-          "rationale": "hide_env names are never removed, so child processes still inherit those variables.",
+          "file": "src/engine.rs",
+          "search": "        self.follow_renames(&crew.workers[0])?;",
+          "replace": "        let _ = &crew.workers[0];",
+          "rationale": "Skipping follow_renames leaves survivors on gone paths instead of moving them with renamed code.",
           "open": false,
-          "killer_test": "saboteur::check hide_env_names_every_variable_that_the_target_does_not_see",
+          "killer_test": "saboteur::check a_broken_normalize_does_not_lose_a_survivor_with_new_spacing",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "        if self.subjects.iter().all(is_gone) {",
+          "replace": "        if self.subjects.iter().any(is_gone) {",
+          "rationale": "Using any instead of all respaces a survivor even when its exact text still stands in another changed file.",
+          "open": false,
+          "killer_test": "saboteur::check a_moved_survivor_stays_when_the_call_for_the_new_file_fails",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "    let (text, _) = plan::apply(&mutant, head, &subject.hidden).ok()?;\n    if !lines::edit_stays_on(&subject.touched, head, &text) {\n        return None;\n    }",
+          "replace": "    let (text, _) = plan::apply(&mutant, head, &subject.hidden).ok()?;\n    if false {\n        return None;\n    }",
+          "rationale": "Dropping the changed-line check lets a respaced survivor land on untouched code.",
+          "open": false,
+          "killer_test": "saboteur::check a_survivor_with_new_spacing_moves_only_to_changed_lines",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "    copies.retain(|copy| !adapted.iter().any(|m| m.is_same_edit(&copy.mutant)));",
+          "replace": "    copies.retain(|copy| adapted.iter().any(|m| m.is_same_edit(&copy.mutant)));",
+          "rationale": "Inverting the retain keeps only respaced duplicates and drops the unique new survivors.",
+          "open": false,
+          "killer_test": "saboteur::check a_moved_survivor_stays_when_the_call_for_the_new_file_fails",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "            waiting.retain(|m| m.open && !self.move_survivor(worker, m, false));",
+          "replace": "            waiting.retain(|m| m.open && !self.move_survivor(worker, m, true));",
+          "rationale": "Requiring changed lines when following a gone file drops survivors whose renamed code sits outside the diff.",
+          "open": false,
+          "killer_test": "saboteur::check a_survivor_in_a_file_that_was_renamed_before_the_change_stays_open",
           "killer_command": 1,
           "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]
     },
-    "src/generator.rs": {
-      "key": "4aa2776e258dce52aec28fda595f8997f8ce09bca3aef66c6632129422ef0b9d",
+    "src/main.rs": {
+      "key": "b46683a6b93e40064041fbb6138b842f2982cf788fa4c4ad5431ce96a94372f1",
       "mutants": []
     },
-    "src/repo.rs": {
-      "key": "23188674bd21de5da5f47b29a3422c1fced37b24aded4c1db4afc89632aaa2b9",
-      "mutants": []
-    },
-    "src/worker.rs": {
-      "key": "7fe9d6c178b6e2a1ba2a01bb67df29b78399fd65ac46a404bcc032553790c45e",
+    "src/spacing.rs": {
+      "key": "07e47e1efb876a2f7c2fd7e419b4dffdc8b6c7846af3c629e60fb1167e07b47b",
       "mutants": [
         {
-          "file": "src/worker.rs",
-          "search": "                hide_env: &self.hidden_env,",
-          "replace": "                hide_env: &[],",
-          "rationale": "Setup and check commands are started with an empty hide list, so configured secrets remain visible.",
+          "file": "src/spacing.rs",
+          "search": "    let first = found.next()?;\n    found.next().is_none().then_some(first)",
+          "replace": "    let first = found.next()?;\n    Some(first)",
+          "rationale": "The uniqueness check is skipped, so a search that appears more than once still returns the first match.",
           "open": false,
-          "killer_test": "saboteur::check hide_env_names_every_variable_that_the_target_does_not_see",
-          "killer_command": 1,
+          "killer_test": "saboteur::bin/saboteur spacing::tests::other_or_unclear_code_is_left_alone",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/spacing.rs",
+          "search": "        (0..=last).filter(|&from| file.holds(from, search) && !hidden.contains(&line(from)));",
+          "replace": "        (0..last).filter(|&from| file.holds(from, search) && !hidden.contains(&line(from)));",
+          "rationale": "The last possible start index is excluded, so a match that begins at the end of the file is missed.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur spacing::tests::other_or_unclear_code_is_left_alone",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/spacing.rs",
+          "search": "                    || self.gap(from + i).is_empty() == other.gap(i).is_empty())",
+          "replace": "                    || self.gap(from + i).is_empty() != other.gap(i).is_empty())",
+          "rationale": "Whitespace between two words is required to differ, so spaced and unspaced word pairs match the wrong way.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur spacing::tests::the_edit_follows_the_new_spacing",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/spacing.rs",
+          "search": "    // An edit of whitespace alone ends up here as an edit that changes nothing.\n    plan::apply(&respaced, text, hidden).ok()?;\n    Some(respaced)",
+          "replace": "    // An edit of whitespace alone ends up here as an edit that changes nothing.\n    Some(respaced)",
+          "rationale": "The rebuilt mutant is returned without checking that it still applies, so a no-op or invalid respacing is kept.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur spacing::tests::other_or_unclear_code_is_left_alone",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/spacing.rs",
+          "search": "    let search = &text[file.start(from)..file.end(from + old.len() - 1)];",
+          "replace": "    let search = &text[file.start(from)..file.end(from + old.len())];",
+          "rationale": "The matched slice includes one extra character past the search, so the respaced edit no longer covers the original code.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur spacing::tests::other_or_unclear_code_is_left_alone",
+          "killer_command": 0,
           "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]
