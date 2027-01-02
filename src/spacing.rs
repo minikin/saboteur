@@ -333,7 +333,8 @@ mod tests {
             (" ", "x", "y"),
             ("a", "a", "b"),
         ] {
-            assert_eq!(again(search, replace, text), None, "{search:?} in {text:?}");
+            let found = respace(&edit(search, replace), text, &Lines::new());
+            assert_eq!(found, None, "{search:?} in {text:?}");
         }
     }
 
