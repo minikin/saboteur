@@ -99,6 +99,7 @@ fn git_with(
         argv: &command,
         cwd: dir,
         only_env: None,
+        hide_env: &[],
         env,
         stdin,
         limit: GIT_LIMIT,

@@ -5,6 +5,8 @@ ignore = ["**/*_test.go", "go.mod", "go.sum", "saboteur.toml", ".gitignore", "**
 [generator]
 command = ["/usr/bin/env", "saboteur", "generate", "--provider", "claude"]
 pass_env = ["HOME", "PATH", "USER", "SABOTEUR_MODEL"]
+# Variables that tests must not inherit. By default, secret-looking names in `pass_env`.
+# hide_env = ["OPENAI_API_KEY"]
 
 [[target]]
 name = "go"

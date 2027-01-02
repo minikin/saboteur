@@ -19,6 +19,7 @@ max_generator_calls = 12
 [generator]
 command = ["/usr/bin/env", "saboteur", "generate", "--provider", "claude"] # an absolute path, outside the repository on purpose
 pass_env = ["HOME", "PATH", "USER", "SABOTEUR_MODEL"] # it gets no other variable
+# hide_env = ["OPENAI_API_KEY"]     # optional, hidden from the commands of every target [default: secret-looking names in pass_env]
 timeout_secs = 300
 
 [[target]]                          # the first target that matches a file is used
@@ -37,6 +38,8 @@ evidence = { format = "exit-code", killed = [1], no_tests = [5] }
 prompt_hints = ["One sentence about this code base"]
 tests = ["tests/**/*.ts"]           # only for `advise`: test files it may show to the LLM
 ```
+
+The commands of a target inherit the environment, except `GIT_*` variables and those in `generator.hide_env`. Without `hide_env`, saboteur hides every variable in `pass_env` whose name contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `AUTH` or `BEARER`, in any case. A list in `hide_env` replaces that choice and may name variables outside `pass_env`. `hide_env = []` hides none. See [Generators](generators.md#keep-keys-away-from-tests).
 
 Leave out `check` only when your test runner has its own exit code for code that does not build. If it uses the same code as for a failed test, a mutant that does not even compile counts as killed. The check must build the tests too, for example `cargo test --no-run`.
 

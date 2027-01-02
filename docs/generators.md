@@ -22,6 +22,19 @@ Pass `--model <name>` or set `SABOTEUR_MODEL` to override the default model:
 
 For example: `saboteur generate --provider openai --model gpt-5.4`. With `openai`, `OPENAI_API_KEY` is passed to `curl` via a temporary `0600` config file rather than command-line arguments, and `OPENAI_BASE_URL` defaults to `https://api.openai.com/v1`.
 
+## Keep keys away from tests
+
+Tests and builds run the code under test, so they do not inherit the key of the generator. By default saboteur removes every variable in `pass_env` that looks like a secret, such as `OPENAI_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, from the environment of `setup`, `check`, `normalize`, `test` and `narrow_test`. Name the variables yourself when yours looks different or when you want to hide more. When your tests need the same key, leave it out of that list, or set `hide_env = []`:
+
+```toml
+[generator]
+command = ["/usr/bin/env", "saboteur", "generate", "--provider", "openai"]
+pass_env = ["PATH", "OPENAI_API_KEY"]
+hide_env = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
+```
+
+This keeps a key out of test output and logs. It does not stop code that looks for it on purpose: a process of the same user can often read the environment of saboteur or of the generator, for example in `/proc` on Linux, and the login files of `claude` and `codex`. For code you do not trust, generate the mutants on another machine and [replay them without a key](ci.md).
+
 ## Custom generator protocol
 
 Any custom `command = [...]` reads one JSON object on stdin and prints one on stdout:

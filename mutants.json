@@ -4,63 +4,74 @@
   "generator": "grok-4.7",
   "files": {
     "src/config.rs": {
-      "key": "860887232d77bd6c8bc9d3c2d7b4245d64d8f6ab64250a76f3df6c158f8626dc",
-      "mutants": []
+      "key": "a736c89fc36bd109f3913490ea18439535477f6b06904236e734d9ac40a7e447",
+      "mutants": [
+        {
+          "file": "src/config.rs",
+          "search": "    pub fn hidden_env(&self) -> Vec<String> {\n        self.hide_env.clone().unwrap_or_else(|| {\n            let secret = self.pass_env.iter().filter(|name| looks_secret(name));\n            secret.cloned().collect()\n        })\n    }",
+          "replace": "    pub fn hidden_env(&self) -> Vec<String> {\n        self.hide_env.clone().unwrap_or_default()\n    }",
+          "rationale": "When hide_env is omitted, secret names in pass_env are no longer hidden from target commands.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur config::tests::secrets_of_the_generator_are_hidden_unless_the_config_names_them",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/config.rs",
+          "search": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name.contains(word))",
+          "replace": "    WORDS.iter().any(|word| name.contains(word))",
+          "rationale": "Secret detection stays case-sensitive, so lowercase names such as api_key are treated as non-secret.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur config::tests::secrets_of_the_generator_are_hidden_unless_the_config_names_them",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/config.rs",
+          "search": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name.contains(word))",
+          "replace": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name == word)",
+          "rationale": "A name is secret only when it equals a keyword, so API_KEY and GITHUB_TOKEN are no longer hidden.",
+          "open": false
+        }
+      ]
     },
     "src/engine.rs": {
-      "key": "56a51e5a007a5e5ced84eea74a174c0dd87f673cd26b0475e0176bdeb802383d",
+      "key": "eb396dc203c056544efb3fab9c09426adc8d832729677d33c591e78e3ffcee81",
+      "mutants": []
+    },
+    "src/exec.rs": {
+      "key": "d06aecb376dc9fad1ac72fb211b6cbb42ec9a76bed0d5efe8b2c2a9fc3d884cd",
+      "mutants": [
+        {
+          "file": "src/exec.rs",
+          "search": "        for name in spec.hide_env {\n            command.env_remove(name);\n        }",
+          "replace": "        for name in spec.hide_env {\n            let _ = name;\n        }",
+          "rationale": "hide_env names are never removed, so child processes still inherit those variables.",
+          "open": false,
+          "killer_test": "saboteur::check hide_env_names_every_variable_that_the_target_does_not_see",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        }
+      ]
+    },
+    "src/generator.rs": {
+      "key": "4aa2776e258dce52aec28fda595f8997f8ce09bca3aef66c6632129422ef0b9d",
+      "mutants": []
+    },
+    "src/repo.rs": {
+      "key": "23188674bd21de5da5f47b29a3422c1fced37b24aded4c1db4afc89632aaa2b9",
       "mutants": []
     },
     "src/worker.rs": {
-      "key": "11c75bb04ce16c49c921f2d7efa4a905c40c19d24b8cdb3efd095d2ab34adfc2",
+      "key": "7fe9d6c178b6e2a1ba2a01bb67df29b78399fd65ac46a404bcc032553790c45e",
       "mutants": [
         {
           "file": "src/worker.rs",
-          "search": "        let lazy = self.config.targets[subject.target].lazy_baseline && self.alone.is_none();",
-          "replace": "        let lazy = self.config.targets[subject.target].lazy_baseline || self.alone.is_none();",
-          "rationale": "Lazy baseline is enabled for parallel workers even when the target did not set lazy_baseline.",
+          "search": "                hide_env: &self.hidden_env,",
+          "replace": "                hide_env: &[],",
+          "rationale": "Setup and check commands are started with an empty hide list, so configured secrets remain visible.",
           "open": false,
-          "killer_test": "saboteur::check a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "            let ran = self.prove_test(subject, template, &key, deadline)?;\n            if only_first && ran {\n                break;\n            }",
-          "replace": "            let ran = self.prove_test(subject, template, &key, deadline)?;\n            if only_first {\n                break;\n            }",
-          "rationale": "prove_first stops after the first test command even when that command found no test.",
-          "open": false,
-          "killer_test": "saboteur::check a_lazy_baseline_goes_on_until_a_command_runs_a_test",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "        self.prove_test(subject, template, &key, started + self.clock.baseline_left)?;\n        self.clock.spend(started.elapsed());\n        self.put(subject, text)?;\n        out_of_time(self.clock.deadline)",
-          "replace": "        self.prove_test(subject, template, &key, started + self.clock.baseline_left)?;\n        self.clock.spend(started.elapsed());\n        out_of_time(self.clock.deadline)",
-          "rationale": "After a late clean run, the mutant text is not written back, so later tests judge the clean file.",
-          "open": false,
-          "killer_test": "saboteur::check a_lazy_baseline_shows_the_clean_code_to_a_later_command_before_the_mutant",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "        let key = (subject.target, argv);\n        if self.tests.contains_key(&key) {\n            return Ok(());\n        }\n        let started = Instant::now();",
-          "replace": "        let key = (subject.target, argv);\n        if !self.tests.contains_key(&key) {\n            return Ok(());\n        }\n        let started = Instant::now();",
-          "rationale": "prove_late skips the clean run for commands that were never proven and re-runs ones that already were.",
-          "open": false,
-          "killer_test": "saboteur::check a_later_command_that_fails_on_clean_code_blocks_with_a_lazy_baseline",
-          "killer_command": 1,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "            let (elapsed, ran) = self.clean_test(subject, template, left(deadline))?;\n            if ran {\n                self.tested.insert(subject.target);\n            } else {\n                self.empty.insert(key.clone());\n            }",
-          "replace": "            let (elapsed, ran) = self.clean_test(subject, template, left(deadline))?;\n            if !ran {\n                self.tested.insert(subject.target);\n            } else {\n                self.empty.insert(key.clone());\n            }",
-          "rationale": "A command that ran tests is recorded as empty, and a command that found no test marks the target as tested.",
-          "open": false,
-          "killer_test": "saboteur::check a_lazy_baseline_goes_on_until_a_command_runs_a_test",
+          "killer_test": "saboteur::check hide_env_names_every_variable_that_the_target_does_not_see",
           "killer_command": 1,
           "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }

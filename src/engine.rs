@@ -2009,6 +2009,7 @@ fn seed_build(
         argv: &argv,
         cwd: from,
         only_env: None,
+        hide_env: &[],
         env: &[],
         stdin: None,
         limit,

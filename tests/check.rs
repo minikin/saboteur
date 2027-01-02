@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -549,6 +550,89 @@ fn a_bad_generator_blocks() {
             "{bad}"
         );
     }
+}
+
+/// Run `check` with three variables in the environment, and return what the commands of the target saw.
+fn env_seen_by_target(
+    lab: &Lab,
+    generator: &str,
+) -> BTreeSet<String> {
+    let seen = lab.path("env");
+    let note = format!(
+        "echo [$MY_API_KEY][$MY_LOGIN][$OTHER_TOKEN] >> {}",
+        seen.display()
+    );
+    let text = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let text = text
+        .replace("pass_env = [\"PATH\"]", generator)
+        .replace(
+            "check = [\"sh\", \"-n\", \"{file}\"]",
+            &format!(
+                "setup = [{{ run = [\"sh\", \"-c\", \"{note}\"] }}]\nnormalize = [\"sh\", \"-c\", \"{note}; cat\"]\n\
+                 check = [\"sh\", \"-c\", \"{note}\"]"
+            ),
+        )
+        .replace(
+            "test = [[\"sh\", \"test.sh\"]]",
+            &format!("test = [[\"sh\", \"-c\", \"{note}; sh test.sh\"]]"),
+        );
+    fs::write(lab.path("config.toml"), text).unwrap();
+    let mut command = lab.command("check");
+    command.arg("--config").arg(lab.path("config.toml"));
+    for name in ["MY_API_KEY", "MY_LOGIN", "OTHER_TOKEN"] {
+        command.env(name, "1");
+    }
+    let (code, report) = lab.finish(command);
+    assert_eq!(code, 0, "{report:#}");
+    let seen = fs::read_to_string(seen).unwrap();
+    seen.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_commands_of_a_target_do_not_see_the_key_of_the_generator() {
+    let lab = Lab::new();
+    let script = fs::read_to_string(lab.path("generator")).unwrap();
+    let needs_key = "#!/bin/sh\n[ \"$MY_API_KEY\" = 1 ] || exit 1\n";
+    fs::write(
+        lab.path("generator"),
+        script.replace("#!/bin/sh\n", needs_key),
+    )
+    .unwrap();
+    let seen = env_seen_by_target(&lab, "pass_env = [\"PATH\", \"MY_API_KEY\", \"MY_LOGIN\"]");
+    assert_eq!(seen, BTreeSet::from(["[][1][1]".to_owned()]));
+}
+
+#[test]
+fn hide_env_names_every_variable_that_the_target_does_not_see() {
+    let lab = Lab::new();
+    let generator =
+        "pass_env = [\"PATH\", \"MY_API_KEY\"]\nhide_env = [\"MY_LOGIN\", \"OTHER_TOKEN\"]";
+    let seen = env_seen_by_target(&lab, generator);
+    assert_eq!(seen, BTreeSet::from(["[1][][]".to_owned()]));
+}
+
+#[test]
+fn setup_runs_again_when_other_variables_are_hidden() {
+    let lab = Lab::new();
+    let runs = lab.path("runs");
+    let text = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let text = format!(
+        "{text}setup = [{{ run = [\"sh\", \"-c\", \"echo run >> {}\"], inputs = [\"test.sh\"] }}]\n",
+        runs.display()
+    );
+    let count = |hide: &str| {
+        let config = text.replace("[generator]", &format!("[generator]\nhide_env = {hide}"));
+        fs::write(lab.path("config.toml"), config).unwrap();
+        let mut command = lab.command("baseline");
+        command.arg("--config").arg(lab.path("config.toml"));
+        let (code, report) = lab.finish(command);
+        assert_eq!(code, 0, "{report:#}");
+        fs::read_to_string(&runs).unwrap().lines().count()
+    };
+    assert_eq!(count("[]"), 1);
+    assert_eq!(count("[]"), 1);
+    assert_eq!(count("[\"MY_API_KEY\"]"), 2);
+    assert_eq!(count("[\"MY_API_KEY\"]"), 2);
 }
 
 #[test]

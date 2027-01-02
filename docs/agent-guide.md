@@ -154,7 +154,7 @@ The built-in generator subcommand calls your provider without external shell scr
 - Codex CLI: `saboteur generate --provider codex` (requires `codex` on `PATH`, with `pass_env = ["HOME", "PATH", "USER", "CODEX_HOME", "SABOTEUR_MODEL"]`)
 - OpenAI-compatible HTTP API: `saboteur generate --provider openai` (requires `curl` and `OPENAI_API_KEY`, with `pass_env = ["PATH", "OPENAI_API_KEY", "OPENAI_BASE_URL", "SABOTEUR_MODEL"]`)
 
-Pass `--model <name>` or set `SABOTEUR_MODEL` to pick a model. For custom `command = [...]` scripts such as [`examples/saboteur-claude`](https://github.com/minikin/saboteur/blob/main/examples/saboteur-claude), see [generators](https://github.com/minikin/saboteur/blob/main/docs/generators.md). Only variables in `pass_env` reach the generator, and never write API keys into project files.
+Pass `--model <name>` or set `SABOTEUR_MODEL` to pick a model. For custom `command = [...]` scripts such as [`examples/saboteur-claude`](https://github.com/minikin/saboteur/blob/main/examples/saboteur-claude), see [generators](https://github.com/minikin/saboteur/blob/main/docs/generators.md). Only variables in `pass_env` reach the generator, and never write API keys into project files. Tests do not inherit secret-looking variables from `pass_env`; set `generator.hide_env` to choose them yourself. This prevents accidents only; hostile code can still find the key.
 
 Check: `command -v saboteur claude` (or `codex`, or `curl` with `OPENAI_API_KEY` set).
 

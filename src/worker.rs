@@ -80,6 +80,7 @@ type TestRun = (Outcome, Output, Vec<String>);
 
 pub struct Worker {
     config: Arc<Config>,
+    hidden_env: Vec<String>,
     interrupt: Interrupt,
     workspace: Workspace,
     /// Its own folder for temporary files, when other workers run at the same time.
@@ -144,6 +145,7 @@ impl Worker {
             .transpose()
             .map_err(|e| internal("temporary folder", e))?;
         Ok(Self {
+            hidden_env: config.generator.hidden_env(),
             config,
             interrupt,
             workspace,
@@ -565,6 +567,9 @@ impl Worker {
         deadline: Instant,
     ) -> Result<()> {
         let mut parts = vec![format!("{:?} {:?}", setup.run, target.env).into_bytes()];
+        if !self.hidden_env.is_empty() {
+            parts.push(format!("hidden {:?}", self.hidden_env).into_bytes());
+        }
         // The setup may have filled another build folder.
         for (_, folder) in self.build_folders(target) {
             parts.push(folder.into_encoded_bytes());
@@ -612,6 +617,7 @@ impl Worker {
                 argv,
                 cwd,
                 only_env: None,
+                hide_env: &self.hidden_env,
                 env: &env,
                 stdin,
                 limit,
