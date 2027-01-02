@@ -121,6 +121,9 @@ pub fn next_step(report: &Report) -> Option<String> {
                 report.base
             ));
         },
+        (Verdict::Planned, _) => {
+            "test the mutants with --replay-only and the same --plan. Nothing was tested yet"
+        },
         (Verdict::Gaps, _) => "add tests for the gaps that matter",
         _ if report.counts.timed_out > 0 => {
             "add a test that fails fast on this mutant and runs before the one that hangs"
@@ -150,6 +153,9 @@ fn repair(failure: &Failure) -> Option<&'static str> {
         Stage::NoTestFiles => "list the test files in `tests` of the target",
         Stage::Generator if failure.exit_code == Some(127) => {
             "put the generator and what it calls in a folder on PATH, and PATH in `pass_env` in the config"
+        },
+        Stage::Plan => {
+            "write the mutants for this code with --plan-only and the same config, then pass that file as --plan"
         },
         Stage::Generator => {
             "run the generator by hand, and check its login and `pass_env` in the config"

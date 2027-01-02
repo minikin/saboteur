@@ -1,112 +1,130 @@
 {
   "schema": 1,
   "kind": "check",
-  "generator": "claude-sonnet-5-6",
+  "generator": "grok-4.7",
   "files": {
     "src/engine.rs": {
-      "key": "a7dd5849242827eced89957ed64b678eaceff2a56fcf3544b70618a28bcb5ea9",
+      "key": "57733d3b04b3a05a830dc26c3fc6d52e1cbb5cd359e7abdeb607ecab8ad81dac",
       "mutants": [
         {
           "file": "src/engine.rs",
-          "search": "            self.confirm_failed = true;\n            return Err(err);",
-          "replace": "            return Err(err);",
-          "rationale": "A failed clean confirmation is no longer recorded, so narrow killers that also fail on clean code are not rejected.",
+          "search": "        if inputs.phase != Phase::Plan {\n            worker.set_up(self.subjects.iter().chain(&self.beside), deadline)?;\n        }",
+          "replace": "        if inputs.phase == Phase::Plan {\n            worker.set_up(self.subjects.iter().chain(&self.beside), deadline)?;\n        }",
+          "rationale": "Workspace setup is skipped for a full check and a replay, and it runs only for plan-only.",
           "open": false,
-          "killer_test": "saboteur::check unconfirmed_narrow_test_clears_remembered_killer_for_next_run",
-          "killer_command": 1
+          "killer_test": "saboteur::check a_bad_generator_blocks",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         },
         {
           "file": "src/engine.rs",
-          "search": "    if confirm == Confirm::Passed {\n        saved.open = false;",
-          "replace": "    if confirm != Confirm::Failed {\n        saved.open = false;",
-          "rationale": "A survivor is closed even when the kill was never confirmed because confirmation was skipped.",
+          "search": "        if self.inputs.phase != Phase::Replay || missing.is_empty() {\n            return Ok(());\n        }",
+          "replace": "        if self.inputs.phase == Phase::Replay || missing.is_empty() {\n            return Ok(());\n        }",
+          "rationale": "A replay with no saved mutants for the changed code no longer fails, and a normal run fails when mutants are missing.",
           "open": false,
-          "killer_test": "saboteur::bin/saboteur engine::tests::update_saved_mutant_preserves_and_clears_killer_fields",
-          "killer_command": 0
+          "killer_test": "saboteur::check a_bad_generator_blocks",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         },
         {
           "file": "src/engine.rs",
-          "search": "        if saved.killer_tests_hash.as_deref() == Some(target_tests_hash(target).as_str()) {",
-          "replace": "        if saved.killer_tests_hash.is_some() {",
-          "rationale": "A remembered killer is reused even after the target's test commands changed.",
+          "search": "        if self.inputs.phase == Phase::Plan {\n            return self.usable.get(&target).copied().unwrap_or(0) < result.needed;\n        }",
+          "replace": "        if self.inputs.phase == Phase::Plan {\n            return self.usable.get(&target).copied().unwrap_or(0) <= result.needed;\n        }",
+          "rationale": "A plan-only target that already has enough usable mutants is still treated as short.",
           "open": false,
-          "killer_test": "saboteur::check dropping_a_test_command_invalidates_remembered_killer_test",
-          "killer_command": 1
+          "killer_test": "saboteur::check plan_only_saves_mutants_without_running_the_project_and_replay_only_tests_them",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         },
         {
           "file": "src/engine.rs",
-          "search": "    } else if outcome.first_failed.is_some()\n        && outcome.first_failed == saved.rejected_narrow.as_deref()\n    {\n        saved.killer_test = None;",
-          "replace": "    } else if outcome.first_failed.is_some()\n        && outcome.first_failed == saved.rejected_narrow.as_deref()\n    {\n        saved.killer_test = None;\n        saved.rejected_narrow = None;",
-          "rationale": "The rejected narrow test name is forgotten when the same test fails again, so it can be remembered as the killer next time.",
+          "search": "        crate::report::write_json(plan_path, &self.plan)?;\n        self.test_mutants(crew, &self.planned(), &mut BTreeMap::new())?;\n        // A replay cannot ask for more.\n        self.top_up(crew)",
+          "replace": "        crate::report::write_json(plan_path, &self.plan)?;\n        // A replay cannot ask for more.\n        self.top_up(crew)",
+          "rationale": "Plan-only never screens the saved mutants, so usable counts and kept survivors stay empty.",
           "open": false,
-          "killer_test": "saboteur::bin/saboteur engine::tests::update_saved_mutant_rejects_failed_narrow_name_until_renamed",
-          "killer_command": 0
+          "killer_test": "saboteur::check a_survivor_outside_the_changed_lines_stays_in_its_file",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "        self.kept_open.extend(open.map(|task| task.result.clone()));\n        for task in tasks.iter().filter(|task| !task.dismissed) {\n            *self\n                .usable",
+          "replace": "        self.kept_open.extend(open.map(|task| task.result.clone()));\n        for task in tasks.iter().filter(|task| task.dismissed) {\n            *self\n                .usable",
+          "rationale": "Plan-only counts dismissed mutants as usable and ignores the mutants that a replay can still test.",
+          "open": false,
+          "killer_test": "saboteur::check plan_only_asks_for_more_when_too_few_mutants_are_usable",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]
     },
-    "src/plan.rs": {
-      "key": "836a988bb9d783b6e85d11bf4dd9d5e6a721246e509e592bdb5ecf28917ae871",
+    "src/main.rs": {
+      "key": "2b592f17b1a313bdd7b35f866050ddf8a29c3dae461156a55bb7502356dca2a2",
       "mutants": [
         {
-          "file": "src/plan.rs",
-          "search": "                known.open = true;\n                known.clear_killer();",
-          "replace": "                known.open = true;",
-          "rationale": "A known mutant that absorbs a survivor keeps its stale killer information.",
+          "file": "src/main.rs",
+          "search": "        match (self.plan_only, self.replay_only) {\n            (true, _) => Phase::Plan,\n            (_, true) => Phase::Replay,\n            _ => Phase::Both,\n        }",
+          "replace": "        match (self.plan_only, self.replay_only) {\n            (true, _) => Phase::Both,\n            (_, true) => Phase::Replay,\n            _ => Phase::Both,\n        }",
+          "rationale": "--plan-only still runs setup and tests instead of only writing the mutants.",
           "open": false,
-          "killer_test": "saboteur::bin/saboteur plan::tests::a_second_copy_never_closes_a_survivor",
-          "killer_command": 0
+          "killer_test": "saboteur::check a_failed_generator_blocks_plan_only",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/main.rs",
+          "search": "            Some((Kind::Check, plan)),\n            dismissals.as_deref(),\n            phase.phase(),\n        ),",
+          "replace": "            Some((Kind::Check, plan)),\n            dismissals.as_deref(),\n            Phase::Both,\n        ),",
+          "rationale": "check ignores --plan-only and --replay-only and always runs the full plan-and-test path.",
+          "open": false,
+          "killer_test": "saboteur::check a_failed_generator_blocks_plan_only",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/main.rs",
+          "search": "    if report.verdict == Verdict::Planned {\n        // The next step of a finished plan is to test it.\n        again.retain(|arg| arg != \"--plan-only\");\n        again.push(\"--replay-only\".to_owned());\n    }",
+          "replace": "    if report.verdict != Verdict::Planned {\n        // The next step of a finished plan is to test it.\n        again.retain(|arg| arg != \"--plan-only\");\n        again.push(\"--replay-only\".to_owned());\n    }",
+          "rationale": "A finished plan keeps --plan-only in the next command, while every other verdict is rewritten to --replay-only.",
+          "open": false,
+          "killer_test": "saboteur::check a_failed_generator_blocks_plan_only",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/main.rs",
+          "search": "        again.retain(|arg| arg != \"--plan-only\");\n        again.push(\"--replay-only\".to_owned());",
+          "replace": "        again.retain(|arg| arg != \"--plan-only\");",
+          "rationale": "After a finished plan the next command drops --plan-only but never adds --replay-only.",
+          "open": false,
+          "killer_test": "saboteur::check plan_only_saves_mutants_without_running_the_project_and_replay_only_tests_them",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]
     },
-    "src/worker.rs": {
-      "key": "d6a5f9083c0883fc7ffdfbe0094a93bf23b5a60e51b680eac4f798ac5c22c8e8",
+    "src/stop.rs": {
+      "key": "650fa69dee15e5ac3576d0a41961de556aa58d987f2f76c74657617ae51e7073",
+      "mutants": []
+    },
+    "src/summary.rs": {
+      "key": "6eb84d1ab1d9894ba7f29bc989ad1c041aea9ce6b3ac0646901be2ffd29dd930",
       "mutants": [
         {
-          "file": "src/worker.rs",
-          "search": "self.alone.is_some() || used_tests.contains(key)",
-          "replace": "self.alone.is_none() || used_tests.contains(key)",
-          "rationale": "Inverts the parallel-run condition, so every test is confirmed in the wrong mode.",
+          "file": "src/summary.rs",
+          "search": "        (Verdict::Planned, _) => {\n            \"test the mutants with --replay-only and the same --plan. Nothing was tested yet\"\n        },",
+          "replace": "        (Verdict::Timeout, _) => {\n            \"test the mutants with --replay-only and the same --plan. Nothing was tested yet\"\n        },",
+          "rationale": "A planned run no longer tells the user to test the saved mutants with --replay-only.",
           "open": false,
-          "killer_test": "saboteur::check a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run",
-          "killer_command": 1
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "self.alone.is_some() || used_tests.contains(key)",
-          "replace": "self.alone.is_some() && used_tests.contains(key)",
-          "rationale": "Requires both conditions, so used tests are skipped in serial runs and unused ones in parallel runs.",
-          "open": false,
-          "killer_test": "saboteur::check a_survivor_ends_the_need_for_second_runs_and_a_last_clean_run",
-          "killer_command": 1
-        },
-        {
-          "file": "src/worker.rs",
-          "search": ".filter(|(key, _)| self.must_confirm(key, used_tests))",
-          "replace": ".filter(|(key, _)| used_tests.contains(key))",
-          "rationale": "The clean time estimate omits tests that parallel runs must also confirm.",
-          "open": false,
-          "killer_test": "saboteur::bin/saboteur worker::tests::clean_time_sums_all_tests_in_parallel_mode_and_only_used_when_alone",
-          "killer_command": 0
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "if self.must_confirm(&key, used_tests) && done.insert(key) {",
-          "replace": "if used_tests.contains(&key) && done.insert(key) {",
-          "rationale": "Confirmation ignores the parallel-run rule and reruns only the tests recorded as used.",
-          "open": false,
-          "killer_test": "saboteur::check parallel_confirmation_runs_unused_test_commands_to_catch_clashes",
-          "killer_command": 1
-        },
-        {
-          "file": "src/worker.rs",
-          "search": "if self.must_confirm(&key, used_tests) && done.insert(key) {",
-          "replace": "if self.must_confirm(&key, used_tests) || done.insert(key) {",
-          "rationale": "Breaks deduplication and the confirmation filter, so tests are rerun repeatedly or when not needed.",
-          "open": false,
-          "killer_test": "saboteur::check a_second_test_command_that_caught_no_mutant_is_skipped_in_the_final_clean_run",
-          "killer_command": 1
+          "killer_test": "saboteur::check plan_only_saves_mutants_without_running_the_project_and_replay_only_tests_them",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]
+    },
+    "src/verdict.rs": {
+      "key": "345a3e8573825ae7ed137a1bf5aaf80de374bd849ae11f385a596a4a59fece37",
+      "mutants": []
     }
   }
 }
