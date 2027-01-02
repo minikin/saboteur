@@ -53,13 +53,53 @@
       "mutants": []
     },
     "src/plan.rs": {
-      "key": "5abd02bfacc7d7f7a81e39bf79311e137cb3cd88655222c18d9ac70c4bca536a",
+      "key": "60a7427deffa495876ea9fd7ba7f9c63cbf250f0a885da6cf2a47ee3150052c4",
       "mutants": [
         {
           "file": "src/plan.rs",
-          "search": "            text.match_indices(&search)\n                .all(|(at, _)| hidden.contains(&line(at)))",
-          "replace": "            text.match_indices(&search)\n                .any(|(at, _)| hidden.contains(&line(at)))",
-          "rationale": "A non-unique search is treated as gone when any match is hidden, even if a visible copy still stands.",
+          "search": "fn is_visible(\n    text: &str,\n    at: usize,\n    hidden: &Lines,\n) -> bool {\n    !hidden.contains(&(text[..at].matches('\\n').count() + 1))\n}",
+          "replace": "fn is_visible(\n    text: &str,\n    at: usize,\n    hidden: &Lines,\n) -> bool {\n    !hidden.contains(&(text[..at].matches('\\n').count()))\n}",
+          "rationale": "Line numbers are 1-based, so dropping the +1 checks visibility against the previous line and can treat a changed line as hidden or a hidden line as visible.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur plan::tests::a_copy_in_hidden_lines_does_not_count",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "    let all = starts(text, search);\n    let visible: Vec<usize> = all\n        .iter()\n        .copied()\n        .filter(|&at| is_visible(text, at, hidden))\n        .collect();",
+          "replace": "    let all = starts(text, search);\n    let visible: Vec<usize> = all\n        .iter()\n        .copied()\n        .filter(|&at| !is_visible(text, at, hidden))\n        .collect();",
+          "rationale": "Inverting the visibility filter makes place keep only copies that sit on hidden lines, so a unique match in the changed code is reported as missing.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur plan::tests::an_answer_with_mixed_line_endings_follows_the_file",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "    let all = starts(text, search);\n    let visible: Vec<usize> = all\n        .iter()\n        .copied()\n        .filter(|&at| is_visible(text, at, hidden))\n        .collect();",
+          "replace": "    let all = starts(text, search);\n    let visible: Vec<usize> = all\n        .iter()\n        .copied()\n        .filter(|&_at| true)\n        .collect();",
+          "rationale": "Skipping the hidden-line filter lets a copy that a new test repeats count as a second match, so a unique edit in the changed code is rejected as not unique.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur plan::tests::a_copy_in_hidden_lines_does_not_count",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "    match apply(mutant, text, hidden) {\n        Err(\"search_not_found\" | \"outside_changed_lines\") => true,",
+          "replace": "    match apply(mutant, text, hidden) {\n        Err(\"search_not_found\") => true,",
+          "rationale": "An edit whose only remaining copy is outside the changed lines is no longer treated as gone, so a dismissed or already-applied mutant can be reported as still present.",
+          "open": false,
+          "killer_test": "saboteur::check an_exact_copy_in_rust_tests_does_not_hide_a_survivor_with_new_spacing",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "            !starts(text, &search)\n                .into_iter()\n                .any(|at| is_visible(text, at, hidden))",
+          "replace": "            starts(text, &search)\n                .into_iter()\n                .any(|at| is_visible(text, at, hidden))",
+          "rationale": "When the search is not unique, is_gone now returns true if any visible copy exists, which is the opposite of the intended check that no visible copy remains.",
           "open": false,
           "killer_test": "saboteur::bin/saboteur plan::tests::an_edit_is_gone_when_only_hidden_lines_hold_it",
           "killer_command": 0,
