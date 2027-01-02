@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The commands of a target no longer inherit secret-looking variables from `generator.pass_env`, such as `OPENAI_API_KEY`. Set `hide_env = []` to keep them.
 
+### Fixed
+
+- Keep a survivor when only the whitespace of its code changed, in the same file or in another changed file. Before, such a survivor was dropped and the generator was only asked to write it again.
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed

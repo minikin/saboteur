@@ -3,76 +3,161 @@
   "kind": "check",
   "generator": "grok-4.7",
   "files": {
-    "src/config.rs": {
-      "key": "a736c89fc36bd109f3913490ea18439535477f6b06904236e734d9ac40a7e447",
-      "mutants": [
-        {
-          "file": "src/config.rs",
-          "search": "    pub fn hidden_env(&self) -> Vec<String> {\n        self.hide_env.clone().unwrap_or_else(|| {\n            let secret = self.pass_env.iter().filter(|name| looks_secret(name));\n            secret.cloned().collect()\n        })\n    }",
-          "replace": "    pub fn hidden_env(&self) -> Vec<String> {\n        self.hide_env.clone().unwrap_or_default()\n    }",
-          "rationale": "When hide_env is omitted, secret names in pass_env are no longer hidden from target commands.",
-          "open": false,
-          "killer_test": "saboteur::bin/saboteur config::tests::secrets_of_the_generator_are_hidden_unless_the_config_names_them",
-          "killer_command": 0,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/config.rs",
-          "search": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name.contains(word))",
-          "replace": "    WORDS.iter().any(|word| name.contains(word))",
-          "rationale": "Secret detection stays case-sensitive, so lowercase names such as api_key are treated as non-secret.",
-          "open": false,
-          "killer_test": "saboteur::bin/saboteur config::tests::secrets_of_the_generator_are_hidden_unless_the_config_names_them",
-          "killer_command": 0,
-          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
-        },
-        {
-          "file": "src/config.rs",
-          "search": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name.contains(word))",
-          "replace": "    let name = name.to_ascii_uppercase();\n    WORDS.iter().any(|word| name == word)",
-          "rationale": "A name is secret only when it equals a keyword, so API_KEY and GITHUB_TOKEN are no longer hidden.",
-          "open": false
-        }
-      ]
-    },
     "src/engine.rs": {
-      "key": "eb396dc203c056544efb3fab9c09426adc8d832729677d33c591e78e3ffcee81",
-      "mutants": []
-    },
-    "src/exec.rs": {
-      "key": "d06aecb376dc9fad1ac72fb211b6cbb42ec9a76bed0d5efe8b2c2a9fc3d884cd",
+      "key": "00b88a89cc3ce30c19c48b5c5a3220a73d3ef931c33f21e0a7b573024d5335ee",
       "mutants": [
         {
-          "file": "src/exec.rs",
-          "search": "        for name in spec.hide_env {\n            command.env_remove(name);\n        }",
-          "replace": "        for name in spec.hide_env {\n            let _ = name;\n        }",
-          "rationale": "hide_env names are never removed, so child processes still inherit those variables.",
+          "file": "src/engine.rs",
+          "search": "            waiting.retain(|m| m.open && !self.move_survivor(worker, m, false));",
+          "replace": "            waiting.retain(|m| m.open && !self.move_survivor(worker, m, true));",
+          "rationale": "Survivors of a renamed file are only moved when the edit stays on changed lines, so code that lived outside the change is dropped.",
           "open": false,
-          "killer_test": "saboteur::check hide_env_names_every_variable_that_the_target_does_not_see",
+          "killer_test": "saboteur::check a_survivor_in_a_file_that_was_renamed_before_the_change_stays_open",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "                if let Some(mutant) = respaced(worker, subject, &saved.mutant, false) {\n                    saved.mutant = mutant;\n                }",
+          "replace": "                if let Some(_mutant) = respaced(worker, subject, &saved.mutant, false) {\n                }",
+          "rationale": "A survivor whose code only changed spacing is never rewritten to the new spelling, so the saved edit no longer applies.",
+          "open": false,
+          "killer_test": "saboteur::check a_broken_normalize_does_not_lose_a_survivor_with_new_spacing",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "    copies.retain(|copy| !adapted.iter().any(|m| m.is_same_edit(&copy.mutant)));",
+          "replace": "    copies.retain(|copy| adapted.iter().any(|m| m.is_same_edit(&copy.mutant)));",
+          "rationale": "Only the respaced copies of old survivors are kept, and the new open mutants that are not those copies are dropped.",
+          "open": false,
+          "killer_test": "saboteur::check a_moved_survivor_stays_when_the_call_for_the_new_file_fails",
+          "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/engine.rs",
+          "search": "        Ok(key) => key\n            .is_ok_and(|key| key != subject.head_key)\n            .then_some(mutant),",
+          "replace": "        Ok(key) => key\n            .is_ok_and(|key| key == subject.head_key)\n            .then_some(mutant),",
+          "rationale": "A respaced survivor is kept only when it normalizes to the same code as the head, so a real edit is discarded and an equivalent one is kept.",
+          "open": false,
+          "killer_test": "saboteur::check a_rust_survivor_stays_without_spaces_and_is_outdated_when_it_no_longer_parses",
           "killer_command": 1,
           "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]
     },
-    "src/generator.rs": {
-      "key": "4aa2776e258dce52aec28fda595f8997f8ce09bca3aef66c6632129422ef0b9d",
+    "src/main.rs": {
+      "key": "b46683a6b93e40064041fbb6138b842f2982cf788fa4c4ad5431ce96a94372f1",
       "mutants": []
     },
-    "src/repo.rs": {
-      "key": "23188674bd21de5da5f47b29a3422c1fced37b24aded4c1db4afc89632aaa2b9",
-      "mutants": []
-    },
-    "src/worker.rs": {
-      "key": "7fe9d6c178b6e2a1ba2a01bb67df29b78399fd65ac46a404bcc032553790c45e",
+    "src/plan.rs": {
+      "key": "60a7427deffa495876ea9fd7ba7f9c63cbf250f0a885da6cf2a47ee3150052c4",
       "mutants": [
         {
-          "file": "src/worker.rs",
-          "search": "                hide_env: &self.hidden_env,",
-          "replace": "                hide_env: &[],",
-          "rationale": "Setup and check commands are started with an empty hide list, so configured secrets remain visible.",
+          "file": "src/plan.rs",
+          "search": "fn is_visible(\n    text: &str,\n    at: usize,\n    hidden: &Lines,\n) -> bool {\n    !hidden.contains(&(text[..at].matches('\\n').count() + 1))\n}",
+          "replace": "fn is_visible(\n    text: &str,\n    at: usize,\n    hidden: &Lines,\n) -> bool {\n    !hidden.contains(&(text[..at].matches('\\n').count()))\n}",
+          "rationale": "Line numbers are 1-based, so dropping the +1 checks visibility against the previous line and can treat a changed line as hidden or a hidden line as visible.",
           "open": false,
-          "killer_test": "saboteur::check hide_env_names_every_variable_that_the_target_does_not_see",
+          "killer_test": "saboteur::bin/saboteur plan::tests::a_copy_in_hidden_lines_does_not_count",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "    let all = starts(text, search);\n    let visible: Vec<usize> = all\n        .iter()\n        .copied()\n        .filter(|&at| is_visible(text, at, hidden))\n        .collect();",
+          "replace": "    let all = starts(text, search);\n    let visible: Vec<usize> = all\n        .iter()\n        .copied()\n        .filter(|&at| !is_visible(text, at, hidden))\n        .collect();",
+          "rationale": "Inverting the visibility filter makes place keep only copies that sit on hidden lines, so a unique match in the changed code is reported as missing.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur plan::tests::an_answer_with_mixed_line_endings_follows_the_file",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "    let all = starts(text, search);\n    let visible: Vec<usize> = all\n        .iter()\n        .copied()\n        .filter(|&at| is_visible(text, at, hidden))\n        .collect();",
+          "replace": "    let all = starts(text, search);\n    let visible: Vec<usize> = all\n        .iter()\n        .copied()\n        .filter(|&_at| true)\n        .collect();",
+          "rationale": "Skipping the hidden-line filter lets a copy that a new test repeats count as a second match, so a unique edit in the changed code is rejected as not unique.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur plan::tests::a_copy_in_hidden_lines_does_not_count",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "    match apply(mutant, text, hidden) {\n        Err(\"search_not_found\" | \"outside_changed_lines\") => true,",
+          "replace": "    match apply(mutant, text, hidden) {\n        Err(\"search_not_found\") => true,",
+          "rationale": "An edit whose only remaining copy is outside the changed lines is no longer treated as gone, so a dismissed or already-applied mutant can be reported as still present.",
+          "open": false,
+          "killer_test": "saboteur::check an_exact_copy_in_rust_tests_does_not_hide_a_survivor_with_new_spacing",
           "killer_command": 1,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/plan.rs",
+          "search": "            !starts(text, &search)\n                .into_iter()\n                .any(|at| is_visible(text, at, hidden))",
+          "replace": "            starts(text, &search)\n                .into_iter()\n                .any(|at| is_visible(text, at, hidden))",
+          "rationale": "When the search is not unique, is_gone now returns true if any visible copy exists, which is the opposite of the intended check that no visible copy remains.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur plan::tests::an_edit_is_gone_when_only_hidden_lines_hold_it",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        }
+      ]
+    },
+    "src/spacing.rs": {
+      "key": "c52fc84a22a37c277a132afe3789a4d52234ad8d4b7c61eceada769135fd2a86",
+      "mutants": [
+        {
+          "file": "src/spacing.rs",
+          "search": "        (0..other.len()).all(|i| {\n            self.at(from + i) == other.at(i)\n                && (i == 0\n                    || !is_word(other.at(i - 1))\n                    || !is_word(other.at(i))\n                    || self.gap(from + i).is_empty() == other.gap(i).is_empty())\n        })",
+          "replace": "        (0..other.len()).all(|i| {\n            self.at(from + i) == other.at(i)\n        })",
+          "rationale": "Skipping the word-gap check lets `in put` match `input` when only spacing should differ.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur spacing::tests::other_or_unclear_code_is_left_alone",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/spacing.rs",
+          "search": "    let first = found.next()?;\n    found.next().is_none().then_some(first)",
+          "replace": "    let first = found.next()?;\n    Some(first)",
+          "rationale": "Returning the first match without requiring uniqueness respaces a mutant that still appears in more than one place.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur spacing::tests::other_or_unclear_code_is_left_alone",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/spacing.rs",
+          "search": "    if !plan::is_gone(mutant, text, hidden) {\n        return None;\n    }\n    let (old, new, file) = (",
+          "replace": "    let (old, new, file) = (",
+          "rationale": "Skipping the is_gone early return respaces a mutant whose original search still applies.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur spacing::tests::other_or_unclear_code_is_left_alone",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/spacing.rs",
+          "search": "        (0..=last).filter(|&from| file.holds(from, search) && !hidden.contains(&line(from)));",
+          "replace": "        (0..last).filter(|&from| file.holds(from, search) && !hidden.contains(&line(from)));",
+          "rationale": "Using an exclusive end misses a match that starts at the last valid dense index.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur spacing::tests::other_or_unclear_code_is_left_alone",
+          "killer_command": 0,
+          "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
+        },
+        {
+          "file": "src/spacing.rs",
+          "search": "    let after = (1..=most - before)\n        .take_while(|&i| old.at(old.len() - i) == new.at(new.len() - i))\n        .count();",
+          "replace": "    let after = (1..most - before)\n        .take_while(|&i| old.at(old.len() - i) == new.at(new.len() - i))\n        .count();",
+          "rationale": "An exclusive suffix range drops the last shared character, so rebuild keeps too little of the file spacing.",
+          "open": false,
+          "killer_test": "saboteur::bin/saboteur spacing::tests::the_edit_follows_the_new_spacing",
+          "killer_command": 0,
           "killer_tests_hash": "2db64a216d246c449406613e91ade05aa08b92f42b58b88e7d74f62ce430c325"
         }
       ]

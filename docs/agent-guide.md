@@ -197,7 +197,7 @@ Each kill requires two failures of the same test command. Once a mutant survives
 
 1. Read `rationale`, `search` and `replace`, and find an input where original and mutant differ.
 2. Write a test asserting the right behavior. If the original code is actually wrong, stop and report the bug.
-3. Run the tests, commit the new test, and run `next.command` with the same `--plan` file so survivors stay until killed.
+3. Run the tests, commit the new test, and run `next.command` with the same `--plan` file so survivors stay until killed, even when only the spacing of their code changes.
 
 For `timed_out`, add a fast-failing test that runs before the hanging one. If `flaky: true` appears, locate the flaky test and tell the person. If a mutant is truly equivalent, leave the verdict as `SURVIVORS` and give its `id` and reasoning to the person to [dismiss](https://github.com/minikin/saboteur/blob/main/docs/dismissals.md). For CI replay without an LLM, see [CI](https://github.com/minikin/saboteur/blob/main/docs/ci.md). `saboteur check --plan-only` only saves mutants and `saboteur check --replay-only` only tests them; stage `plan` means the plan is missing or stale.
 

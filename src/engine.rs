@@ -18,6 +18,7 @@ use crate::report::{
     Dismissals, Ignored, MutantResult, PlanInfo, Report, Status, TestsShown, Timing,
 };
 use crate::rust_lang;
+use crate::spacing;
 use crate::stop::{Failure, Result, Stage, Stop, internal};
 use crate::verdict::{Counts, Results, TargetResult, Verdict, advice as decide_advice, decide};
 use crate::worker::{Clock, Subject, Worker, diff_failure, left, out_of_time};
@@ -287,7 +288,7 @@ impl Run {
             Instant::now() + Duration::from_secs(self.inputs.config.limits.total_secs);
         let before = self.plan.clone();
         // An error here leaves the plan as it was, so there is nothing to save.
-        self.follow_renames()?;
+        self.follow_renames(&crew.workers[0])?;
         let result = self.mutate(crew, home, plan_path);
         // First, because it removes what does not fit the code of this run, and the old entries belong to other code.
         self.mark_open();
@@ -302,11 +303,9 @@ impl Run {
                 }
                 file.mutants.retain(|m| m.open);
                 if !file.mutants.is_empty() {
-                    self.plan
-                        .files
-                        .entry(path)
-                        .or_default()
-                        .add_open(file.mutants);
+                    let old = self.plan.files.entry(path.clone()).or_default();
+                    drop_respaced_copies(&self.subjects, &path, old, &mut file.mutants);
+                    old.add_open(file.mutants);
                 }
             }
         }
@@ -324,7 +323,7 @@ impl Run {
         crew: &mut Crew,
         plan_path: &Path,
     ) -> Result<()> {
-        let (missing, requests) = self.open_requests()?;
+        let (missing, requests) = self.open_requests(&crew.workers[0])?;
         let deadline = crew.workers[0].clock.deadline;
         let clean = Gate::default();
         clean.open(deadline);
@@ -350,7 +349,7 @@ impl Run {
         if self.inputs.phase == Phase::Plan {
             return self.plan_only(crew, plan_path);
         }
-        let (missing, requests) = self.open_requests()?;
+        let (missing, requests) = self.open_requests(&crew.workers[0])?;
         let mut pretested = self.prove_and_ask(crew, home, plan_path, &missing, &requests)?;
         self.test_mutants(crew, &self.planned(), &mut pretested)?;
         if !self.is_advice() && self.inputs.phase == Phase::Both {
@@ -1014,7 +1013,10 @@ impl Run {
     }
 
     /// Reuse what still fits. Returns the files that need new mutants, and the requests for them.
-    fn open_requests(&mut self) -> Result<(Vec<usize>, Vec<Request>)> {
+    fn open_requests(
+        &mut self,
+        worker: &Worker,
+    ) -> Result<(Vec<usize>, Vec<Request>)> {
         let mut missing = Vec::new();
         let subjects = Arc::clone(&self.subjects);
         for (index, subject) in subjects.iter().enumerate() {
@@ -1028,17 +1030,20 @@ impl Run {
             }
             let saved = self.plan.files.remove(&subject.path);
             let mut file = SavedFile::default();
-            for saved in saved.into_iter().flat_map(|file| file.mutants) {
+            for mut saved in saved.into_iter().flat_map(|file| file.mutants) {
                 let head = &subject.head_text;
                 let can_test =
                     |(text, _): (String, _)| lines::edit_stays_on(&subject.touched, head, &text);
                 if !saved.open {
                     continue;
                 }
+                if let Some(mutant) = respaced(worker, subject, &saved.mutant, false) {
+                    saved.mutant = mutant;
+                }
                 // The code can have moved to another file. When the same text still stands here, nobody knows which of the
                 // two is meant, so both keep the survivor.
-                let moved =
-                    !applied(&saved).is_some_and(can_test) && self.move_survivor(&saved, true);
+                let moved = !applied(&saved).is_some_and(can_test)
+                    && self.move_survivor(worker, &saved, true);
                 if fits(&saved) {
                     file.mutants.push(saved);
                 } else if !moved {
@@ -1117,7 +1122,10 @@ impl Run {
     }
 
     /// The survivors of a renamed file move with its code. When it fits several new files, each of them gets a copy.
-    fn follow_renames(&mut self) -> Result<()> {
+    fn follow_renames(
+        &mut self,
+        worker: &Worker,
+    ) -> Result<()> {
         if self.plan.files.is_empty() {
             return Ok(());
         }
@@ -1131,7 +1139,7 @@ impl Run {
         for (path, file) in gone {
             let mut waiting = file.mutants;
             // A file that was renamed before this change can hold it outside the changed lines.
-            waiting.retain(|m| m.open && !self.move_survivor(m, false));
+            waiting.retain(|m| m.open && !self.move_survivor(worker, m, false));
             if !waiting.is_empty() {
                 self.gone.insert(path.clone());
                 let file = SavedFile {
@@ -1141,13 +1149,16 @@ impl Run {
                 self.plan.files.insert(path, file);
             }
         }
-        self.follow_code_out_of_restored_files();
+        self.follow_code_out_of_restored_files(worker);
         Ok(())
     }
 
     /// A file that is back to its old text is no longer part of the change, but its code can live on in one that is. When
     /// the text of a survivor still stands in the file, the same text elsewhere is other code.
-    fn follow_code_out_of_restored_files(&mut self) {
+    fn follow_code_out_of_restored_files(
+        &mut self,
+        worker: &Worker,
+    ) {
         let subjects: BTreeSet<&String> = self.subjects.iter().map(|s| &s.path).collect();
         let restored: Vec<String> = self.plan.files.keys().cloned().collect();
         let restored: Vec<String> = restored
@@ -1172,7 +1183,7 @@ impl Run {
             file.mutants.retain(|m| {
                 !m.open
                     || plan::apply(&m.mutant, &text, &hidden).is_ok()
-                    || !self.move_survivor(m, true)
+                    || !self.move_survivor(worker, m, true)
             });
             self.plan.files.insert(path, file);
         }
@@ -1181,23 +1192,35 @@ impl Run {
     /// Give it to every changed file that it fits. The code can also have moved into a file that was there before.
     fn move_survivor(
         &mut self,
+        worker: &Worker,
         saved: &SavedMutant,
         only_to_changed_lines: bool,
     ) -> bool {
-        let mut moved = false;
-        for subject in self.subjects.iter() {
+        let exact = |subject: &Subject| {
             let head = &subject.head_text;
-            let Ok((text, _)) = plan::apply(&saved.mutant, head, &subject.hidden) else {
-                continue;
-            };
+            let (text, _) = plan::apply(&saved.mutant, head, &subject.hidden).ok()?;
             // An edit of an unchanged line would prove nothing.
-            if only_to_changed_lines && !lines::edit_stays_on(&subject.touched, head, &text) {
-                continue;
-            }
-            moved = true;
+            (!only_to_changed_lines || lines::edit_stays_on(&subject.touched, head, &text)).then(
+                || Mutant {
+                    file: subject.path.clone(),
+                    ..saved.mutant.clone()
+                },
+            )
+        };
+        let mut found: Vec<Mutant> = self.subjects.iter().filter_map(exact).collect();
+        // While the exact text stands anywhere in the change, also on unchanged lines, a lookalike is other code.
+        let is_gone =
+            |subject: &Subject| plan::is_gone(&saved.mutant, &subject.head_text, &subject.hidden);
+        if self.subjects.iter().all(is_gone) {
+            let loose =
+                |subject: &Subject| respaced(worker, subject, &saved.mutant, only_to_changed_lines);
+            found = self.subjects.iter().filter_map(loose).collect();
+        }
+        let moved = !found.is_empty();
+        for mutant in found {
             let mut copy = saved.clone();
-            copy.mutant.file.clone_from(&subject.path);
-            let file = self.plan.files.entry(subject.path.clone()).or_default();
+            copy.mutant = mutant;
+            let file = self.plan.files.entry(copy.mutant.file.clone()).or_default();
             file.add_open([copy]);
         }
         moved
@@ -1857,6 +1880,49 @@ fn update_saved_mutant(
             saved.open = true;
         },
         _ => {},
+    }
+}
+
+/// The old spelling of a survivor is still in the plan, and the next run adapts it again.
+fn drop_respaced_copies(
+    subjects: &[Subject],
+    path: &str,
+    old: &SavedFile,
+    copies: &mut Vec<SavedMutant>,
+) {
+    let Some(subject) = subjects.iter().find(|s| s.path == path) else {
+        return;
+    };
+    let adapted: Vec<Mutant> = old
+        .mutants
+        .iter()
+        .filter(|m| m.open)
+        .filter_map(|m| spacing::respace(&m.mutant, &subject.head_text, &subject.hidden))
+        .collect();
+    copies.retain(|copy| !adapted.iter().any(|m| m.is_same_edit(&copy.mutant)));
+}
+
+/// A survivor whose code only changed its spacing. Without a usable edit it stays outdated, and the generator is asked
+/// to write it again.
+fn respaced(
+    worker: &Worker,
+    subject: &Subject,
+    mutant: &Mutant,
+    only_on_changed_lines: bool,
+) -> Option<Mutant> {
+    let head = &subject.head_text;
+    let mut mutant = spacing::respace(mutant, head, &subject.hidden)?;
+    let (text, _) = plan::apply(&mutant, head, &subject.hidden).ok()?;
+    if only_on_changed_lines && !lines::edit_stays_on(&subject.touched, head, &text) {
+        return None;
+    }
+    mutant.file.clone_from(&subject.path);
+    match worker.normalize(subject, &text) {
+        Ok(key) => key
+            .is_ok_and(|key| key != subject.head_key)
+            .then_some(mutant),
+        // The machine failed, and that says nothing about the survivor. `screen` reports the failure.
+        Err(_) => Some(mutant),
     }
 }
 

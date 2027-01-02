@@ -16,6 +16,7 @@ mod progress;
 mod repo;
 mod report;
 mod rust_lang;
+mod spacing;
 mod stop;
 mod summary;
 mod verdict;
