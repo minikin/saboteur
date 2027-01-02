@@ -2401,15 +2401,157 @@ fn a_survivor_waits_while_its_file_is_not_part_of_the_change() {
 }
 
 #[test]
-fn a_survivor_that_no_longer_fits_is_reported_and_asked_for_again() {
+fn a_survivor_stays_when_only_the_spacing_of_its_code_changes() {
     let lab = with_a_survivor();
     lab.change(&[("src/limit.sh", &HEAD.replace("-lt 3", "-lt  3"))]);
     // A failed call must not lose it.
     lab.generator("not json");
     assert_eq!(lab.check().0, 4);
+    assert_eq!(open_in_plan(&lab), ["src/limit.sh"]);
     lab.generator(&answer(&[
         mutant("-lt  3", "-le  3"),
         mutant("-lt  3", "-lt  2"),
+    ]));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+    assert_eq!(report["plan"]["outdated_survivors"], json!([]));
+    assert_eq!(report["mutants"][0]["search"], "-lt  3");
+    assert_eq!(report["mutants"][0]["replace"], "-lt  03");
+    assert_eq!(open_in_plan(&lab), ["src/limit.sh"]);
+}
+
+#[test]
+fn a_survivor_follows_a_renamed_file_with_new_spacing() {
+    let lab = with_a_survivor();
+    git(&lab.repo(), &["mv", "src/limit.sh", "src/new.sh"]);
+    lab.change(&[
+        ("src/new.sh", &HEAD.replace("-lt 3", "-lt  3")),
+        ("test.sh", &TEST.replace("limit.sh", "new.sh")),
+    ]);
+    let moved = [("-lt  3", "-le  3"), ("-lt  3", "-lt  2")].map(|(from, to)| {
+        let mut m = mutant(from, to);
+        m["file"] = json!("src/new.sh");
+        m
+    });
+    lab.generator(&answer(&moved));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+    assert_eq!(open_in_plan(&lab), ["src/new.sh"]);
+}
+
+#[test]
+fn a_survivor_follows_code_with_new_spacing_that_leaves_a_file() {
+    let lab = with_a_survivor();
+    lab.change(&[
+        ("src/limit.sh", ". ./src/new.sh\n"),
+        ("src/new.sh", &HEAD.replace("-lt 3", "-lt  3")),
+    ]);
+    let moved = [("-lt  3", "-le  3"), ("-lt  3", "-lt  2")].map(|(from, to)| {
+        let mut m = mutant(from, to);
+        m["file"] = json!("src/new.sh");
+        m
+    });
+    lab.generator(&answer(&moved));
+    let (code, report) = lab.check();
+    assert_eq!(
+        (code, &report["counts"]["survived"]),
+        (1, &json!(1)),
+        "{report:#}"
+    );
+    assert_eq!(report["plan"]["outdated_survivors"], json!([]));
+    assert_eq!(open_in_plan(&lab), ["src/new.sh"]);
+}
+
+#[test]
+fn a_broken_normalize_does_not_lose_a_survivor_with_new_spacing() {
+    let lab = Lab::new();
+    let flag = lab.path("broken");
+    let normalize = format!(
+        "name = \"shell\"\nnormalize = [\"sh\", \"-c\", 't=$(cat); case $t in *03*) [ ! -e {} ] || kill -9 $$;; esac; echo \"$t\"']",
+        flag.display()
+    );
+    let config = lab.config_with("name = \"shell\"", &normalize);
+    lab.generator(&answer(&[mutant(SURVIVOR[0], SURVIVOR[1])]));
+    assert_eq!(lab.check_with(&config).0, 1);
+    fs::write(&flag, "").unwrap();
+    lab.generator(&answer(&[
+        mutant("-lt  3", "-le  3"),
+        mutant("-lt  3", "-lt  2"),
+    ]));
+    let blocked = |path: &str| {
+        let (code, report) = lab.check_with(&config);
+        assert_eq!(
+            (code, &report["failure"]["stage"]),
+            (4, &json!("baseline")),
+            "{report:#}"
+        );
+        assert_eq!(open_in_plan(&lab), [path]);
+    };
+    lab.change(&[("src/limit.sh", &HEAD.replace("-lt 3", "-lt  3"))]);
+    blocked("src/limit.sh");
+    git(&lab.repo(), &["mv", "src/limit.sh", "src/new.sh"]);
+    lab.change(&[("src/new.sh", &HEAD.replace("-lt 3", "-lt   3"))]);
+    blocked("src/new.sh");
+}
+
+#[test]
+fn a_rust_survivor_stays_without_spaces_and_is_outdated_when_it_no_longer_parses() {
+    let lab = Lab::new();
+    fs::create_dir(lab.repo().join("rust")).unwrap();
+    lab.config(
+        "[[target]]\nname = \"rust\"\nlanguage = \"rust\"\ninclude = [\"rust/*.rs\"]\n\
+         test = [[\"true\"]]\nevidence = { format = \"exit-code\", killed = [1] }\n",
+    );
+    lab.commit();
+    lab.write("rust/a.rs", "fn a(x: u8) -> bool { x < 50 }\n");
+    lab.commit();
+    let mut survivor = mutant("x < 50", "x <= 50");
+    survivor["file"] = json!("rust/a.rs");
+    lab.generator(&answer(&[survivor]));
+    assert_eq!(lab.check().0, 1);
+    lab.change(&[("rust/a.rs", "fn a(x: u8) -> bool { x<50 }\n")]);
+    let mut other = mutant("x<50", "x>50");
+    other["file"] = json!("rust/a.rs");
+    lab.generator(&answer(&[other]));
+    let (code, report) = lab.check();
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["mutants"][0]["replace"], "x<=50");
+    assert_eq!(report["plan"]["outdated_survivors"], json!([]));
+
+    // Now the same characters stand inside a string, and the edit would end it early.
+    let mut plan: Value =
+        serde_json::from_slice(&fs::read(lab.path("plan.json")).unwrap()).unwrap();
+    plan["files"]["rust/a.rs"]["mutants"][0]["replace"] = json!("x<\"50");
+    fs::write(lab.path("plan.json"), plan.to_string()).unwrap();
+    lab.change(&[("rust/a.rs", "fn a() -> &'static str { \"x <50\" }\n")]);
+    let mut other = mutant("x <50", "y");
+    other["file"] = json!("rust/a.rs");
+    lab.generator(&answer(&[other]));
+    let (_, report) = lab.check();
+    assert_eq!(
+        report["plan"]["outdated_survivors"][0]["replace"], "x<\"50",
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_survivor_that_no_longer_fits_is_reported_and_asked_for_again() {
+    let lab = with_a_survivor();
+    lab.change(&[("src/limit.sh", &HEAD.replace("-lt 3", "-lt \"3\""))]);
+    // A failed call must not lose it.
+    lab.generator("not json");
+    assert_eq!(lab.check().0, 4);
+    lab.generator(&answer(&[
+        mutant("-lt \"3\"", "-le \"3\""),
+        mutant("-lt \"3\"", "-lt \"2\""),
     ]));
     let (code, report) = lab.check();
     assert_eq!(code, 0, "{report:#}");
@@ -2711,7 +2853,7 @@ fn a_survivor_of_a_renamed_and_edited_file_is_asked_for_again() {
     let lab = with_a_survivor();
     git(&lab.repo(), &["mv", "src/limit.sh", "src/new.sh"]);
     lab.change(&[
-        ("src/new.sh", &HEAD.replace("-lt 3", "-lt  3")),
+        ("src/new.sh", &HEAD.replace("-lt 3", "-lt \"3\"")),
         ("test.sh", &TEST.replace("limit.sh", "new.sh")),
     ]);
     let (_, report) = lab.check();
@@ -2858,7 +3000,7 @@ fn only_a_request_with_a_new_file_asks_for_the_survivors_of_a_renamed_one() {
     assert_eq!(lab.check_with(&config).0, 1);
     git(&lab.repo(), &["mv", "src/limit.sh", "src/new.sh"]);
     lab.change(&[
-        ("src/new.sh", &HEAD.replace("-lt 3", "-lt  3")),
+        ("src/new.sh", &HEAD.replace("-lt 3", "-lt \"3\"")),
         ("test.sh", &TEST.replace("limit.sh", "new.sh")),
     ]);
     let requests = lab.path("requests");
@@ -4643,10 +4785,10 @@ fn a_survivor_moves_only_to_changed_lines() {
     lab.commit();
     lab.generator(&answer(&[mutant(SURVIVOR[0], SURVIVOR[1])]));
     assert_eq!(lab.check().0, 1);
-    lab.change(&[("src/limit.sh", &HEAD.replace("-lt 3", "-lt  3"))]);
+    lab.change(&[("src/limit.sh", &HEAD.replace("-lt 3", "-lt \"3\""))]);
     lab.generator(&answer(&[
-        mutant("-lt  3", "-le  3"),
-        mutant("-lt  3", "-lt  2"),
+        mutant("-lt \"3\"", "-le \"3\""),
+        mutant("-lt \"3\"", "-lt \"2\""),
     ]));
     let (code, report) = lab.check();
     assert_eq!(code, 0, "{report:#}");
@@ -4733,11 +4875,11 @@ fn the_generator_is_asked_for_an_edited_survivor_without_a_new_file() {
     assert_eq!(lab.check().0, 1);
     git(&lab.repo(), &["rm", "-q", "src/limit.sh"]);
     lab.change(&[
-        ("src/old.sh", &HEAD.replace("-lt 3", "-lt  3")),
+        ("src/old.sh", &HEAD.replace("-lt 3", "-lt \"3\"")),
         ("test.sh", &TEST.replace("limit.sh", "old.sh")),
     ]);
-    let kills = ["-le  3", "-lt  2"].map(|to| {
-        let mut kill = mutant("-lt  3", to);
+    let kills = ["-le \"3\"", "-lt \"2\""].map(|to| {
+        let mut kill = mutant("-lt \"3\"", to);
         kill["file"] = json!("src/old.sh");
         kill
     });
@@ -4884,13 +5026,13 @@ fn a_survivor_of_a_deleted_file_stays_until_the_generator_was_asked() {
     // The new file has its mutants already, so only the old one needs a request.
     git(&lab.repo(), &["rm", "-q", "src/limit.sh"]);
     lab.change(&[
-        ("src/old.sh", &HEAD.replace("-lt 3", "-lt  3")),
+        ("src/old.sh", &HEAD.replace("-lt 3", "-lt \"3\"")),
         ("test.sh", &TEST.replace("limit.sh", "old.sh")),
     ]);
     lab.generator("not json");
     assert_eq!(lab.check().0, 4);
-    let kills = ["-le  3", "-lt  2"].map(|to| {
-        let mut kill = mutant("-lt  3", to);
+    let kills = ["-le \"3\"", "-lt \"2\""].map(|to| {
+        let mut kill = mutant("-lt \"3\"", to);
         kill["file"] = json!("src/old.sh");
         kill
     });
