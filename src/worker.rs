@@ -498,6 +498,9 @@ impl Worker {
         deadline: Instant,
     ) -> Result<()> {
         let mut parts = vec![format!("{:?} {:?}", setup.run, target.env).into_bytes()];
+        if !self.hidden_env.is_empty() {
+            parts.push(format!("hidden {:?}", self.hidden_env).into_bytes());
+        }
         // The setup may have filled another build folder.
         for (_, folder) in self.build_folders(target) {
             parts.push(folder.into_encoded_bytes());

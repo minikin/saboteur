@@ -612,6 +612,30 @@ fn hide_env_names_every_variable_that_the_target_does_not_see() {
 }
 
 #[test]
+fn setup_runs_again_when_other_variables_are_hidden() {
+    let lab = Lab::new();
+    let runs = lab.path("runs");
+    let text = fs::read_to_string(lab.repo().join("saboteur.toml")).unwrap();
+    let text = format!(
+        "{text}setup = [{{ run = [\"sh\", \"-c\", \"echo run >> {}\"], inputs = [\"test.sh\"] }}]\n",
+        runs.display()
+    );
+    let count = |hide: &str| {
+        let config = text.replace("[generator]", &format!("[generator]\nhide_env = {hide}"));
+        fs::write(lab.path("config.toml"), config).unwrap();
+        let mut command = lab.command("baseline");
+        command.arg("--config").arg(lab.path("config.toml"));
+        let (code, report) = lab.finish(command);
+        assert_eq!(code, 0, "{report:#}");
+        fs::read_to_string(&runs).unwrap().lines().count()
+    };
+    assert_eq!(count("[]"), 1);
+    assert_eq!(count("[]"), 1);
+    assert_eq!(count("[\"MY_API_KEY\"]"), 2);
+    assert_eq!(count("[\"MY_API_KEY\"]"), 2);
+}
+
+#[test]
 fn a_change_cannot_loosen_its_own_config() {
     let lab = Lab::new();
     lab.write("saboteur.toml", "schema = 1\n");
